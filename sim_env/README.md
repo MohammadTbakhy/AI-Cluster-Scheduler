@@ -1,0 +1,328 @@
+# Simulator and Algorithm Guide (MDP + ClusterEnv)
+
+This document is separate from the project-level `README.md`. It explains the **algorithm** (Markov Decision Process) and **every part of the code** in `cluster_env.py`.
+
+Related files:
+
+| File | Role |
+|------|------|
+| `mdp_design.md` | Short MDP design (state, action, reward) |
+| `cluster_env.py` | Gymnasium environment that runs the simulator |
+| This file | Detailed algorithm and code walkthrough |
+
+---
+
+## 1. Overview
+
+The problem is scheduling jobs on a **heterogeneous** cluster (CPUs and GPUs). Jobs have different types:
+
+- **CPU-heavy**: best matched to a CPU
+- **GPU-heavy**: best matched to a GPU
+
+At every time step the scheduler decides:
+
+1. Which job from the queue to run
+2. Which processor to run it on
+3. Or whether to **Wait**
+
+An agent learns from interaction: it observes a state, picks an action, receives a reward, and the state updates. That is the standard **reinforcement learning (RL)** loop.
+
+---
+
+## 2. Algorithm: Markov Decision Process (MDP)
+
+An MDP is the mathematical model for an RL problem:
+
+\[
+(S,\; A,\; P,\; R,\; \gamma)
+\]
+
+| Symbol | Meaning in this project |
+|--------|-------------------------|
+| \(S\) | Cluster status plus the first 10 jobs in the queue |
+| \(A\) | Assign a job to a processor, or wait |
+| \(P\) | State transition inside `step()` (time advances, jobs finish) |
+| \(R\) | Waiting penalty + completion reward + misallocation penalty |
+| \(\gamma\) | Discount factor (used later when training an agent, not inside the simulator) |
+
+Markov property: the decision depends only on the current state, not on the full history. So \(S_t\) must contain everything the agent needs: which machines are busy, when they free up, and the attributes of the visible queued jobs.
+
+Interaction loop:
+
+```text
+reset()  →  S_0
+for each step t:
+    agent chooses A_t from action_space
+    environment runs step(A_t)
+    returns: S_{t+1}, R_t, terminated, truncated, info
+until the episode ends (empty queue and all machines idle)
+```
+
+### 2.1 State \(S_t\)
+
+The agent does not see an unbounded cluster dump. It sees a **fixed-size** observation so it can later feed a neural network:
+
+1. **Machine status** (`n_machines = n_cpus + n_gpus`)
+   - Busy or available
+   - Remaining time to completion (0 if idle)
+2. **First 10 jobs in the queue**
+   - Estimated execution time
+   - Type: CPU-heavy, GPU-heavy, or empty slot
+   - Waiting time so far
+
+Why 10? To keep the observation dimension fixed. The internal queue can be longer; the agent only sees the prefix (`MAX_QUEUE_OBSERVE = 10`).
+
+### 2.2 Action \(A_t\)
+
+The action space is **discrete**:
+
+- Assignment actions: every pair `(visible job index, machine index)`
+- Last action: **WAIT** (no assignment this step)
+
+Encoding:
+
+```text
+action = job_index * n_machines + machine_index
+WAIT   = n_queue_visible * n_machines
+```
+
+Default cluster (4 CPUs + 2 GPUs = 6 machines, 10 visible jobs):
+
+- Assignment actions = \(10 \times 6 = 60\)
+- Wait action = `60`
+- `action_space` size = **61**
+
+Decoding in `decode_action`:
+
+```text
+job_index     = action // n_machines
+machine_index = action %  n_machines
+```
+
+An **invalid** action (job does not exist, or the machine is busy) is treated as a no-op: time still advances, but nothing is assigned.
+
+### 2.3 Reward \(R_t\)
+
+Computed after the action and the time update:
+
+\[
+R_t = (-1)\times N_{\text{waiting}} \;+\; (+10)\times N_{\text{finished}} \;+\; (-5)\times \mathbf{1}_{\text{GPU-heavy on CPU}}
+\]
+
+| Term | Value | Purpose |
+|------|-------|---------|
+| Delay penalty | \(-1\) per job still in the queue | Reduce waiting time |
+| Completion reward | \(+10\) per job that finishes this step | Encourage finishing work |
+| Misallocation penalty | \(-5\) if a GPU-heavy job is placed on a CPU | Respect heterogeneity |
+
+A good policy fills idle machines, keeps the queue short, and avoids putting GPU-heavy work on CPUs.
+
+### 2.4 Time transition (simulator dynamics)
+
+Each `step` call is **one time unit**:
+
+1. Try to apply the action (assign, wait, or ignore invalid)
+2. \(t \leftarrow t + 1\)
+3. For every busy machine: remaining time decreases by 1; if it hits 0 the machine becomes free (job finished)
+4. For every job still in the queue: waiting time increases by 1
+5. Compute reward
+6. Check episode end
+
+`terminated = True` when:
+
+- the queue is empty, **and**
+- no machine is busy
+
+Safety against infinite waiting: if the step count exceeds `max_episode_steps` (default 1000), `truncated = True`.
+
+---
+
+## 3. Code structure in `cluster_env.py`
+
+`ClusterEnv` subclasses `gymnasium.Env`. That is the standard RL environment API: `reset`, `step`, `observation_space`, `action_space`.
+
+### 3.1 Constants at the top of the file
+
+| Constant | Value | Meaning |
+|----------|-------|---------|
+| `MAX_QUEUE_OBSERVE` | 10 | Jobs the agent can see |
+| `JOB_TYPE_EMPTY` | 0 | Empty observation slot |
+| `JOB_TYPE_CPU_HEAVY` | 1 | CPU-heavy job |
+| `JOB_TYPE_GPU_HEAVY` | 2 | GPU-heavy job |
+| `MACHINE_CPU` / `MACHINE_GPU` | 0 / 1 | Processor type |
+| `WAIT_PENALTY` | -1 | Per waiting job |
+| `COMPLETION_REWARD` | +10 | Per finished job |
+| `MISALLOCATION_PENALTY` | -5 | GPU-heavy on CPU |
+
+### 3.2 `__init__`: building the environment
+
+Default constructor arguments:
+
+| Argument | Default | Role |
+|----------|---------|------|
+| `n_cpus` | 4 | Number of CPUs |
+| `n_gpus` | 2 | Number of GPUs |
+| `n_initial_jobs` | 10 | Queue size at `reset` |
+| `min_job_time` / `max_job_time` | 1 / 10 | Random job runtime range |
+| `max_exec_time` | 100 | Upper bound in the observation space for runtimes |
+| `max_wait_time` | 1000 | Upper bound for waiting times in the observation |
+| `max_episode_steps` | 1000 | Truncation limit |
+| `render_mode` | `None` | If `"human"`, `render()` prints the state |
+
+Machine order is fixed: all CPUs first, then all GPUs, stored in `machine_types`.
+
+Then the env defines:
+
+- **`observation_space`**: a Gymnasium `spaces.Dict`
+- **`action_space`**: `spaces.Discrete(61)` by default
+
+This is the conceptual core: what the agent sees and what it can do.
+
+### 3.3 `observation_space` in detail
+
+```text
+{
+  machine_busy:               MultiBinary(n_machines)     # 0 idle, 1 busy
+  machine_time_to_completion: Box(0, max_exec_time)       # remaining time
+  job_exec_time:              Box(..., shape=(10,))       # first 10 runtimes
+  job_type:                   MultiDiscrete([3]*10)       # 0/1/2
+  job_wait_time:              Box(0, max_wait_time)       # first 10 wait times
+}
+```
+
+Slots beyond the current queue length are zeros / `JOB_TYPE_EMPTY`.
+
+### 3.4 `decode_action`
+
+Maps the integer from the agent to `(job_index, machine_index)`.
+
+- If the action is `wait_action` or out of range → `(None, None)` (wait).
+
+### 3.5 `reset`
+
+Called at the start of every episode:
+
+1. `super().reset(seed=seed)` so randomness is reproducible (`self.np_random`)
+2. `_reset_internal_state()`: time 0, empty queue, all machines idle
+3. Sample `n_initial_jobs` random jobs via `_sample_job`
+4. Sync the observation arrays with internal state
+5. Return `(observation, info)`
+
+You can override the queue size:
+
+```python
+obs, info = env.reset(seed=0, options={"n_jobs": 20})
+```
+
+### 3.6 `step` — the core of the simulator
+
+Order of operations matches the MDP:
+
+1. **Action handling**
+   - `WAIT`: no assignment
+   - Invalid: missing job or busy machine → `invalid_action=True`, no assignment
+   - Valid: pop the job from `job_queue`, mark the machine busy, set remaining time to `exec_time`
+   - GPU-heavy on CPU → `misallocated=True`
+2. **Time progression**: `sim_time += 1`
+3. **State update**
+   - Decrement remaining time on busy machines
+   - Machines that hit 0 become idle and count toward `finished`
+   - Increment `wait_time` for queued jobs
+4. **Reward** using the equation above
+5. **Termination / truncation**
+6. **Return**: `obs, reward, terminated, truncated, info`
+
+If a job with runtime 1 is assigned, time then advances by 1 immediately, so that job **finishes in the same step**. That is intended in this discrete-time model.
+
+### 3.7 Helper methods
+
+| Method | Role |
+|--------|------|
+| `_reset_internal_state` | Zero counters, arrays, and the queue |
+| `_sample_job` | Random job: type 1 or 2, runtime in `[min_job_time, max_job_time]` |
+| `_sync_obs_from_state` | Copy the first 10 jobs and machine times into observation arrays |
+| `_get_obs` | Return a copy so the agent cannot mutate internal state |
+| `_get_info` | Diagnostics: time, queue length, completed count |
+| `render` | Print a snapshot when `render_mode="human"` |
+
+Each queued job is a dict:
+
+```python
+{"exec_time": float, "job_type": int, "wait_time": float}
+```
+
+### 3.8 `if __name__ == "__main__"`
+
+A smoke test with no trained agent: sample random actions until the episode ends, then print total reward and completed jobs.
+
+---
+
+## 4. Small numerical example
+
+Suppose two machines: CPU 0 and GPU 1, and two queued jobs:
+
+| Job | Type | Runtime |
+|-----|------|---------|
+| 0 | GPU-heavy | 3 |
+| 1 | CPU-heavy | 2 |
+
+- Action `job=0, machine=0` (GPU-heavy on CPU) assigns the job and applies \(-5\), then time advances.
+- After assignment one job remains in the queue → wait penalty \(-1\).
+- Machine 0 remaining time becomes \(3-1=2\) (not finished) → no completion reward.
+- Reward for that step: \(-5 + -1 = -6\).
+
+Putting job 0 on the GPU (machine 1) would skip the misallocation penalty.
+
+---
+
+## 5. How to run it
+
+From the project root (after installing dependencies):
+
+```bash
+pip install -r requirements.txt
+python sim_env/cluster_env.py
+```
+
+Or from Python:
+
+```python
+from sim_env.cluster_env import ClusterEnv
+
+env = ClusterEnv()
+obs, info = env.reset(seed=42)
+
+terminated = truncated = False
+while not (terminated or truncated):
+    action = env.action_space.sample()  # later: the trained agent
+    obs, reward, terminated, truncated, info = env.step(action)
+
+print(info["jobs_completed"], info["sim_time"])
+```
+
+Useful `info` fields:
+
+- `assigned`, `invalid_action`, `misallocated`
+- `jobs_finished_this_step`
+- `queue_length`, `jobs_completed`, `sim_time`
+
+---
+
+## 6. Next steps
+
+The simulator is ready. Upcoming project work:
+
+1. Baseline heuristics in `agents/`: FIFO, SJF, type-aware placement
+2. An RL agent (e.g. DQN) trained on `ClusterEnv`
+3. Compare reward, waiting time, and misallocation count
+4. Later: feed the queue from real traces in `data/` instead of random jobs
+
+---
+
+## 7. Current limitations
+
+- Jobs are sampled randomly; there are no real cluster logs yet
+- No new jobs arrive during an episode (the queue is fixed at `reset`)
+- Heterogeneity penalty is one-directional: GPU-heavy on CPU only
+- The agent sees only the first 10 jobs even if the queue is longer
+- Runtime is the same on CPU and GPU (no slowdown by machine type). That can be added later so a bad placement is physically slower, not only a reward penalty

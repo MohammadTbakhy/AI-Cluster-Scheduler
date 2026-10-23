@@ -1,7 +1,18 @@
 """Gymnasium environment for heterogeneous cluster job scheduling.
 
-Observation and action spaces follow ``sim_env/mdp_design.md``.
-``reset`` and ``step`` implement the discrete-time cluster simulator.
+This module is the discrete-time cluster simulator. All identifiers, comments,
+and documentation in this file are in English.
+
+Markov Decision Process (see also ``mdp_design.md`` and ``README.md``):
+- State: machine busy flags, remaining runtimes, and the first 10 queued jobs
+  (estimated runtime, CPU-heavy vs GPU-heavy type, waiting time).
+- Action: assign one visible job to one machine, or WAIT.
+- Reward: -1 per waiting job, +10 per job that finishes this step, -5 if a
+  GPU-heavy job is assigned to a CPU.
+
+``reset`` samples an initial job queue. ``step`` applies the action, advances
+time by one unit, updates machines and the queue, then returns the Gymnasium
+tuple (observation, reward, terminated, truncated, info).
 """
 
 from __future__ import annotations

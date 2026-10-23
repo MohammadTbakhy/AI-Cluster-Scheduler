@@ -12,7 +12,7 @@ Modern computing systems run a massive number of jobs concurrently on heterogene
 
 ## 📂 Project Structure
 * 📁 `data/`: Real cluster logs and dataset files.
-* 📁 `sim_env/`: The custom simulator code (Environment) modeling the cluster.
+* 📁 `sim_env/`: The custom simulator code (Environment) modeling the cluster. See [`sim_env/README.md`](sim_env/README.md) for a detailed explanation of the MDP algorithm and `cluster_env.py`.
 * 📁 `agents/`: The AI models (RL agents) and traditional heuristic baseline algorithms.
 * 📁 `notebooks/`: Jupyter Notebooks for data analysis and prototyping.
 * 📁 `utils/`: Helper functions, data parsers, and evaluation metrics.
