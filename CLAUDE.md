@@ -31,11 +31,13 @@ and structure. If this file disagrees with it, follow `README.md` and point out 
 | Path | Purpose | Status |
 |------|---------|--------|
 | `sim_env/` | Cluster simulator | `cluster_env.py` (Gymnasium env), `mdp_design.md` (short MDP spec), `README.md` (detailed algorithm and code guide) |
-| `agents/` | Baseline heuristics and RL agents | Empty (`.gitkeep` only) |
+| `agents/` | Baseline heuristics and RL agents | `base_policy.py` (`BasePolicy`, `select_action(obs)`), `baselines.py` (FIFO, SJF, Greedy) |
 | `data/` | Real cluster logs and datasets | Empty (`.gitkeep` only) |
 | `notebooks/` | Jupyter notebooks for analysis and prototyping | Empty (`.gitkeep` only) |
-| `utils/` | Helpers, data parsers, evaluation metrics | Empty (`.gitkeep` only) |
-| `requirements.txt` | Python dependencies (`gymnasium`, `numpy`, unpinned) | |
+| `utils/` | Helpers, data parsers, evaluation metrics | `evaluation.py` (`run_episode` -> metrics dict) |
+| `tests/` | `pytest` tests | Policies and metrics |
+| `run_baselines.py` | Benchmark runner for the baselines | |
+| `requirements.txt` | Python dependencies (`gymnasium`, `numpy`, `pytest`, unpinned) | |
 | `README.md` | Project-level overview | |
 
 ## 3. Current state of the simulator
@@ -72,9 +74,12 @@ Run from the repository root:
 ```bash
 pip install -r requirements.txt   # install dependencies
 python sim_env/cluster_env.py     # smoke test: one episode with random actions
+python run_baselines.py           # benchmark baselines (--seeds, --per-seed, --verbose)
+python -m pytest                  # run tests (config in pytest.ini)
 ```
 
-- Tests: TODO. No test suite exists yet; `pytest` is planned but not in `requirements.txt`.
+- Policies get static config (`n_machines`, `machine_types`, `wait_action`) from the env
+  at construction, but decide from `obs` only.
 - Lint/format: TODO. No linter or formatter is configured yet.
 
 ## 5. Working rules
@@ -105,11 +110,11 @@ used, propose the matching update to `README.md` and/or `sim_env/README.md` in t
 change, and state exactly which lines changed. Do not touch READMEs for tiny internal
 changes.
 
-## 7. Roadmap (planned; none of these are done yet)
+## 7. Roadmap
 
 1. Richer simulator: per-job records and metrics, processor-dependent runtimes,
    continuous job arrivals, action masking, normalization.
-2. Baselines (FIFO, SJF, Greedy, later EASY Backfilling) and an evaluation framework.
+2. Baselines (FIFO, SJF, Greedy done; later EASY Backfilling) and an evaluation framework.
 3. Real data analysis (college cluster logs).
 4. RL agent (e.g. Deep Q-Learning, PUCT, as in `README.md`).
 5. Experiments: benchmark the agent against the baselines.

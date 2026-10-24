@@ -1,0 +1,103 @@
+"""Traditional baseline scheduling policies: FIFO, SJF and type-aware Greedy.
+
+All three only choose among visible jobs and idle machines, so any
+assignment they return is valid. FIFO and SJF are work-conserving: they
+return WAIT only when no assignment is possible.
+"""
+
+from __future__ import annotations
+
+from sim_env.cluster_env import (
+    JOB_TYPE_CPU_HEAVY,
+    JOB_TYPE_GPU_HEAVY,
+    MACHINE_CPU,
+    MACHINE_GPU,
+)
+
+from agents.base_policy import BasePolicy
+
+# The machine type that each job type should run on.
+PREFERRED_MACHINE = {JOB_TYPE_CPU_HEAVY: MACHINE_CPU, JOB_TYPE_GPU_HEAVY: MACHINE_GPU}
+
+
+class FIFOPolicy(BasePolicy):
+    """First In, First Out: oldest job on the first idle machine (type-blind)."""
+
+    name = "FIFO"
+
+    def _choose(self, obs: dict) -> int:
+        jobs = self._visible_jobs(obs)
+        machines = self._free_machines(obs)
+        if not jobs:
+            return self._wait("queue is empty")
+        if not machines:
+            return self._wait("no idle machine")
+        # Slot 0 is the oldest job; machines are scanned in index order.
+        return self._assign(obs, jobs[0], machines[0])
+
+
+class SJFPolicy(BasePolicy):
+    """Shortest Job First: shortest visible job on the first idle machine (type-blind)."""
+
+    name = "SJF"
+
+    def _choose(self, obs: dict) -> int:
+        jobs = self._visible_jobs(obs)
+        machines = self._free_machines(obs)
+        if not jobs:
+            return self._wait("queue is empty")
+        if not machines:
+            return self._wait("no idle machine")
+        # min() keeps the first minimum it sees, so ties go to the oldest job.
+        shortest = min(jobs, key=lambda j: obs["job_exec_time"][j])
+        return self._assign(obs, shortest, machines[0])
+
+
+class GreedyPolicy(BasePolicy):
+    """Type-aware Greedy: shortest job that can run on a matching idle machine.
+
+    Rules, applied at every step:
+    1. Candidate pairs are (visible job, idle machine) with matching types:
+       GPU-heavy -> GPU, CPU-heavy -> CPU.
+    2. Pick the candidate job with the smallest exec time; ties go to the
+       oldest job (lowest queue index). Put it on the lowest-index idle
+       machine of the matching type.
+    3. If no matching pair exists, WAIT for a matching machine to free up
+       instead of misallocating.
+    Exception: if the cluster has no machine at all of a job's preferred
+    type, that job may use any idle machine (otherwise it would wait forever).
+    """
+
+    name = "Greedy"
+
+    def __init__(self, env, verbose: bool = False) -> None:
+        super().__init__(env, verbose)
+        present = set(int(t) for t in self.machine_types)
+        # Job types whose preferred machine type does not exist in this cluster.
+        self.unplaceable_types = {
+            job_type
+            for job_type, machine_type in PREFERRED_MACHINE.items()
+            if machine_type not in present
+        }
+
+    def _compatible(self, job_type: int, machine_index: int) -> bool:
+        if job_type in self.unplaceable_types:
+            return True
+        return int(self.machine_types[machine_index]) == PREFERRED_MACHINE[job_type]
+
+    def _choose(self, obs: dict) -> int:
+        jobs = self._visible_jobs(obs)
+        machines = self._free_machines(obs)
+        if not jobs:
+            return self._wait("queue is empty")
+        if not machines:
+            return self._wait("no idle machine")
+
+        # Scan jobs from shortest to longest; sorted() is stable, so equal
+        # exec times keep queue order (oldest first).
+        for job in sorted(jobs, key=lambda j: obs["job_exec_time"][j]):
+            job_type = int(obs["job_type"][job])
+            for machine in machines:
+                if self._compatible(job_type, machine):
+                    return self._assign(obs, job, machine)
+        return self._wait("no idle machine matches any visible job type")
