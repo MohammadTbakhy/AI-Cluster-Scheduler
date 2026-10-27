@@ -1,6 +1,6 @@
-"""Traditional baseline scheduling policies: FIFO, SJF and type-aware Greedy.
+"""Traditional baseline scheduling policies: FIFO, SJF, Greedy, and EASY Backfilling.
 
-All three only choose among visible jobs and idle machines, so any
+All four only choose among visible jobs and idle machines, so any
 assignment they return is valid. FIFO and SJF are work-conserving: they
 return WAIT only when no assignment is possible.
 """
@@ -101,3 +101,84 @@ class GreedyPolicy(BasePolicy):
                 if self._compatible(job_type, machine):
                     return self._assign(obs, job, machine)
         return self._wait("no idle machine matches any visible job type")
+
+
+class EASYBackfillPolicy(BasePolicy):
+    """EASY (Extensible Argonne Scheduling System) Backfilling.
+
+    Rules, applied at every step:
+    1. The Head-of-Line (HOL) job is the oldest visible job in the queue (job 0).
+    2. If an idle machine compatible with HOL is available, assign HOL to it immediately.
+    3. If HOL cannot run now (all compatible machines are busy):
+       a. Reserve the earliest completion time T_res among HOL's compatible machines.
+       b. Scan subsequent visible jobs (in FIFO order). A candidate job may be
+          backfilled onto an idle compatible machine if running it does not delay
+          HOL's reservation:
+          - Either the idle machine's type is different from what HOL needs (so it
+            does not compete for HOL's processors), OR
+          - The candidate job's execution time <= T_res (it completes before HOL's
+            reservation begins).
+    4. If no candidate job can be backfilled, WAIT for a machine to free up.
+    """
+
+    name = "EASY"
+
+    def __init__(self, env, verbose: bool = False) -> None:
+        super().__init__(env, verbose)
+        present = set(int(t) for t in self.machine_types)
+        self.unplaceable_types = {
+            job_type
+            for job_type, machine_type in PREFERRED_MACHINE.items()
+            if machine_type not in present
+        }
+
+    def _compatible(self, job_type: int, machine_index: int) -> bool:
+        if job_type in self.unplaceable_types:
+            return True
+        return int(self.machine_types[machine_index]) == PREFERRED_MACHINE[job_type]
+
+    def _choose(self, obs: dict) -> int:
+        jobs = self._visible_jobs(obs)
+        machines = self._free_machines(obs)
+        if not jobs:
+            return self._wait("queue is empty")
+        if not machines:
+            return self._wait("no idle machine")
+
+        # Step 1: Check Head-of-Line (HOL) job (oldest visible job)
+        hol_job = jobs[0]
+        hol_type = int(obs["job_type"][hol_job])
+
+        for machine in machines:
+            if self._compatible(hol_type, machine):
+                return self._assign(obs, hol_job, machine)
+
+        # Step 2: HOL cannot run now. Compute reservation time T_res
+        hol_compat_machines = [
+            m for m in range(self.n_machines) if self._compatible(hol_type, m)
+        ]
+        if not hol_compat_machines:
+            return self._wait("no machine compatible with HOL job")
+
+        t_res = min(float(obs["machine_time_to_completion"][m]) for m in hol_compat_machines)
+
+        # Step 3: Backfilling - scan remaining visible jobs in FIFO order
+        for candidate in jobs[1:]:
+            cand_type = int(obs["job_type"][candidate])
+            cand_exec = float(obs["job_exec_time"][candidate])
+
+            for machine in machines:
+                if not self._compatible(cand_type, machine):
+                    continue
+
+                # EASY condition: does not delay HOL
+                does_not_delay = (not self._compatible(hol_type, machine)) or (cand_exec <= t_res)
+                if does_not_delay:
+                    self._log(
+                        f"[Backfill] HOL job {hol_job} reserved at t_res={t_res:g}; "
+                        f"backfilling job {candidate} on {self._machine_name(machine)}"
+                    )
+                    return self._assign(obs, candidate, machine)
+
+        # Step 4: No eligible job can backfill without delaying HOL
+        return self._wait(f"HOL job {hol_job} waiting for reservation (t_res={t_res:g})")

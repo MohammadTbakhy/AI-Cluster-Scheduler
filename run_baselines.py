@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import argparse
 
-from agents import FIFOPolicy, GreedyPolicy, SJFPolicy
+from agents import EASYBackfillPolicy, FIFOPolicy, GreedyPolicy, SJFPolicy
 from sim_env.cluster_env import ClusterEnv
 from utils.evaluation import run_episode
 
-POLICIES = [FIFOPolicy, SJFPolicy, GreedyPolicy]
+POLICIES = [FIFOPolicy, SJFPolicy, GreedyPolicy, EASYBackfillPolicy]
 
 
 def parse_args() -> argparse.Namespace:
