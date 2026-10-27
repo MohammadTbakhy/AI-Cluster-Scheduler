@@ -13,10 +13,22 @@ Modern computing systems run a massive number of jobs concurrently on heterogene
 ## 📂 Project Structure
 * 📁 `data/`: Real cluster logs and dataset files.
 * 📁 `sim_env/`: The custom simulator code (Environment) modeling the cluster. See [`sim_env/README.md`](sim_env/README.md) for a detailed explanation of the MDP algorithm and `cluster_env.py`.
-* 📁 `agents/`: The AI models (RL agents) and traditional heuristic baseline algorithms.
+* 📁 `agents/`: The AI models (RL agents) and traditional heuristic baseline algorithms. `base_policy.py` defines the shared `select_action(obs)` interface; `baselines.py` implements FIFO, SJF and type-aware Greedy.
 * 📁 `notebooks/`: Jupyter Notebooks for data analysis and prototyping.
-* 📁 `utils/`: Helper functions, data parsers, and evaluation metrics.
+* 📁 `utils/`: Helper functions, data parsers, and evaluation metrics (`evaluation.py`: run an episode and collect metrics).
+* 📁 `tests/`: `pytest` tests for the policies and metrics.
+* 📄 `run_baselines.py`: Benchmarks the baselines on the same seeds.
 * 📄 `requirements.txt`: Required Python packages.
+
+## ▶️ Running
+```bash
+pip install -r requirements.txt
+python sim_env/cluster_env.py               # simulator smoke test (random actions)
+python run_baselines.py                     # benchmark FIFO / SJF / Greedy on seeds 0..9
+python run_baselines.py --seeds 0 --verbose # trace every scheduling decision
+python -m pytest                            # run the tests
+```
+`run_baselines.py` reports, per policy: total reward, makespan (`sim_time` at the end), average waiting time (time from reset until a job starts), and number of misallocations (GPU-heavy job on a CPU).
 
 ## 👥 Team & Supervision
 * **Supervisors:** Dr. Zur Luria & Dr. Efraim

@@ -1,0 +1,40 @@
+"""Tests for the evaluation metrics in utils/evaluation.py."""
+
+from agents import FIFOPolicy, GreedyPolicy, SJFPolicy
+from sim_env.cluster_env import (
+    COMPLETION_REWARD,
+    MISALLOCATION_PENALTY,
+    WAIT_PENALTY,
+    ClusterEnv,
+)
+from utils.evaluation import run_episode
+
+
+def test_total_wait_matches_wait_penalty_in_reward():
+    # The reward is: WAIT_PENALTY * waiting jobs + COMPLETION_REWARD * finished
+    # + MISALLOCATION_PENALTY * misallocations. Removing the other two terms
+    # must give back exactly the total waiting time we measured.
+    env = ClusterEnv()
+    for policy_cls in (FIFOPolicy, SJFPolicy, GreedyPolicy):
+        for seed in range(5):
+            r = run_episode(env, policy_cls(env), seed)
+            wait_part = (
+                r["total_reward"]
+                - COMPLETION_REWARD * r["jobs_completed"]
+                - MISALLOCATION_PENALTY * r["misallocations"]
+            )
+            total_wait = r["avg_wait"] * env.n_initial_jobs
+            assert abs(wait_part - WAIT_PENALTY * total_wait) < 1e-6
+
+
+def test_single_machine_hand_computed_case():
+    # One CPU, two jobs. FIFO starts job A at t=0, job B when A finishes.
+    env = ClusterEnv(n_cpus=1, n_gpus=0)
+    obs, _ = env.reset(seed=0, options={"n_jobs": 2})
+    first = float(obs["job_exec_time"][0])
+    second = float(obs["job_exec_time"][1])
+
+    r = run_episode(env, FIFOPolicy(env), seed=0, n_jobs=2)
+    # Job A waits 0. Job B waits until A finishes (t = first).
+    assert r["avg_wait"] == (0 + first) / 2
+    assert r["makespan"] == first + second
