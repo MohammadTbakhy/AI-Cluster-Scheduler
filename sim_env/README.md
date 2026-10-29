@@ -312,7 +312,7 @@ Useful `info` fields:
 
 The simulator is ready. Upcoming project work:
 
-1. Baseline heuristics in `agents/`: FIFO, SJF, type-aware Greedy (done; run `python run_baselines.py`)
+1. Baseline heuristics in `agents/`: FIFO, SJF, type-aware Greedy, and EASY Backfilling (done; run `python run_baselines.py`)
 2. An RL agent (e.g. DQN) trained on `ClusterEnv`
 3. Compare reward, waiting time, and misallocation count
 4. Later: feed the queue from real traces in `data/` instead of random jobs

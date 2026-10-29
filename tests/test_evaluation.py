@@ -1,6 +1,6 @@
 """Tests for the evaluation metrics in utils/evaluation.py."""
 
-from agents import FIFOPolicy, GreedyPolicy, SJFPolicy
+from agents import EASYBackfillPolicy, FIFOPolicy, GreedyPolicy, SJFPolicy
 from sim_env.cluster_env import (
     COMPLETION_REWARD,
     MISALLOCATION_PENALTY,
@@ -15,7 +15,7 @@ def test_total_wait_matches_wait_penalty_in_reward():
     # + MISALLOCATION_PENALTY * misallocations. Removing the other two terms
     # must give back exactly the total waiting time we measured.
     env = ClusterEnv()
-    for policy_cls in (FIFOPolicy, SJFPolicy, GreedyPolicy):
+    for policy_cls in (FIFOPolicy, SJFPolicy, GreedyPolicy, EASYBackfillPolicy):
         for seed in range(5):
             r = run_episode(env, policy_cls(env), seed)
             wait_part = (
@@ -38,3 +38,10 @@ def test_single_machine_hand_computed_case():
     # Job A waits 0. Job B waits until A finishes (t = first).
     assert r["avg_wait"] == (0 + first) / 2
     assert r["makespan"] == first + second
+
+
+def test_evaluation_handles_empty_queue_safely():
+    env = ClusterEnv(n_cpus=1, n_gpus=0)
+    # Testing that avg_wait calculation doesn't throw ZeroDivisionError
+    r = run_episode(env, FIFOPolicy(env), seed=0, n_jobs=1)
+    assert r["avg_wait"] == 0.0

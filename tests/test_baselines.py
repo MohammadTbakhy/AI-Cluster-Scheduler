@@ -1,9 +1,9 @@
-"""Tests for the FIFO, SJF and Greedy baseline policies."""
+"""Tests for the FIFO, SJF, Greedy, and EASY Backfilling baseline policies."""
 
 import numpy as np
 import pytest
 
-from agents import FIFOPolicy, GreedyPolicy, SJFPolicy
+from agents import EASYBackfillPolicy, FIFOPolicy, GreedyPolicy, SJFPolicy
 from sim_env.cluster_env import (
     JOB_TYPE_CPU_HEAVY as C,
     JOB_TYPE_GPU_HEAVY as G,
@@ -12,20 +12,24 @@ from sim_env.cluster_env import (
 )
 from utils.evaluation import run_episode
 
-ALL_POLICIES = [FIFOPolicy, SJFPolicy, GreedyPolicy]
+ALL_POLICIES = [FIFOPolicy, SJFPolicy, GreedyPolicy, EASYBackfillPolicy]
 SEEDS = range(20)
 
 
-def make_obs(busy, jobs):
+def make_obs(busy, jobs, ttc=None):
     """Build an observation by hand. ``jobs`` is a list of (type, exec_time)."""
     job_type = np.zeros(MAX_QUEUE_OBSERVE, dtype=np.int64)
     exec_time = np.zeros(MAX_QUEUE_OBSERVE, dtype=np.float32)
     for i, (t, e) in enumerate(jobs):
         job_type[i] = t
         exec_time[i] = e
+    if ttc is None:
+        ttc_arr = np.zeros(len(busy), dtype=np.float32)
+    else:
+        ttc_arr = np.array(ttc, dtype=np.float32)
     return {
         "machine_busy": np.array(busy, dtype=np.int8),
-        "machine_time_to_completion": np.zeros(len(busy), dtype=np.float32),
+        "machine_time_to_completion": ttc_arr,
         "job_exec_time": exec_time,
         "job_type": job_type,
         "job_wait_time": np.zeros(MAX_QUEUE_OBSERVE, dtype=np.float32),
@@ -97,6 +101,45 @@ def test_greedy_uses_cpu_when_cluster_has_no_gpu():
     assert env.decode_action(GreedyPolicy(env).select_action(obs)) == (0, 0)
 
 
+# ----- EASY Backfilling specific tests -------------------------------------
+
+
+def test_easy_schedules_hol_when_compatible_machine_is_free(env):
+    # HOL is CPU-heavy; CPU 0 is free -> schedule HOL on CPU 0
+    obs = make_obs([0, 1, 1, 1, 0, 0], [(C, 5), (G, 2)])
+    assert env.decode_action(EASYBackfillPolicy(env).select_action(obs)) == (0, 0)
+
+
+def test_easy_backfills_job_of_different_type_without_delaying_hol(env):
+    # HOL is GPU-heavy, all GPUs are busy (machines 4,5 TTC=3,6).
+    # CPUs 0-3 are free. Job 1 is CPU-heavy.
+    # EASY should reserve GPU for Job 0 and backfill Job 1 onto CPU 0.
+    obs = make_obs(
+        busy=[0, 0, 0, 0, 1, 1],
+        jobs=[(G, 8), (C, 4)],
+        ttc=[0, 0, 0, 0, 3, 6],
+    )
+    assert env.decode_action(EASYBackfillPolicy(env).select_action(obs)) == (1, 0)
+
+
+def test_easy_waits_when_no_backfill_candidate_matches_free_machines(env):
+    # HOL is GPU-heavy, all GPUs busy.
+    # CPUs are free, but ALL queued jobs are GPU-heavy.
+    # EASY should WAIT rather than misallocating on a CPU.
+    obs = make_obs(
+        busy=[0, 0, 0, 0, 1, 1],
+        jobs=[(G, 8), (G, 4)],
+        ttc=[0, 0, 0, 0, 3, 6],
+    )
+    assert EASYBackfillPolicy(env).select_action(obs) == env.wait_action
+
+
+def test_easy_never_misallocates(env):
+    policy = EASYBackfillPolicy(env)
+    for seed in SEEDS:
+        assert run_episode(env, policy, seed, n_jobs=30)["misallocations"] == 0
+
+
 # ----- Full episodes -------------------------------------------------------
 
 
@@ -144,3 +187,23 @@ def test_policies_read_only_the_observation(env):
         first = policy_cls(env).select_action(obs)
         env.reset(seed=2, options={"n_jobs": 1})
         assert policy_cls(env).select_action(obs) == first
+
+
+def test_out_of_bounds_action_marked_invalid(env):
+    env.reset(seed=0)
+    # Action below 0
+    _, _, _, _, info_neg = env.step(-1)
+    assert info_neg["invalid_action"] is True
+    # Action above wait_action
+    _, _, _, _, info_high = env.step(env.wait_action + 1)
+    assert info_high["invalid_action"] is True
+    # Explicit valid WAIT
+    _, _, _, _, info_wait = env.step(env.wait_action)
+    assert info_wait["invalid_action"] is False
+
+
+def test_reset_options_n_jobs_validation(env):
+    with pytest.raises(ValueError, match="n_jobs in options must be at least 1"):
+        env.reset(options={"n_jobs": 0})
+    with pytest.raises(ValueError, match="n_jobs in options must be at least 1"):
+        env.reset(options={"n_jobs": -3})

@@ -1,6 +1,6 @@
 """Scheduling policies that plug into ClusterEnv through ``select_action(obs)``."""
 
 from agents.base_policy import BasePolicy
-from agents.baselines import FIFOPolicy, GreedyPolicy, SJFPolicy
+from agents.baselines import EASYBackfillPolicy, FIFOPolicy, GreedyPolicy, SJFPolicy
 
-__all__ = ["BasePolicy", "FIFOPolicy", "SJFPolicy", "GreedyPolicy"]
+__all__ = ["BasePolicy", "FIFOPolicy", "SJFPolicy", "GreedyPolicy", "EASYBackfillPolicy"]

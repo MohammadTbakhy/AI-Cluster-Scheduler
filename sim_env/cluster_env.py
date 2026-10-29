@@ -137,24 +137,28 @@ class ClusterEnv(gym.Env):
         n_jobs = self.n_initial_jobs
         if options and "n_jobs" in options:
             n_jobs = int(options["n_jobs"])
+            if n_jobs < 1:
+                raise ValueError("n_jobs in options must be at least 1.")
 
         self.job_queue = [self._sample_job() for _ in range(n_jobs)]
         self._sync_obs_from_state()
         return self._get_obs(), self._get_info()
 
     def step(self, action: int) -> tuple[dict, float, bool, bool, dict]:
-        job_index, machine_index = self.decode_action(action)
+        action_int = int(action)
+        job_index, machine_index = self.decode_action(action_int)
 
         assigned = False
         invalid_action = False
         misallocated = False
         allocated_job_type: int | None = None
 
-        if job_index is None:
-            pass  # WAIT
+        if action_int == self.wait_action:
+            pass  # Explicit valid WAIT
         elif (
-            job_index >= len(self.job_queue)
+            job_index is None
             or machine_index is None
+            or job_index >= len(self.job_queue)
             or machine_index < 0
             or machine_index >= self.n_machines
             or bool(self._machine_busy[machine_index])

@@ -33,7 +33,7 @@ def run_episode(env, policy, seed: int, n_jobs: int | None = None) -> dict:
         "seed": seed,
         "total_reward": total_reward,
         "makespan": info["sim_time"],
-        "avg_wait": total_wait / total_jobs,
+        "avg_wait": (total_wait / total_jobs) if total_jobs > 0 else 0.0,
         "misallocations": misallocations,
         "invalid_actions": invalid_actions,
         "jobs_completed": info["jobs_completed"],

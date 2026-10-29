@@ -31,7 +31,7 @@ and structure. If this file disagrees with it, follow `README.md` and point out 
 | Path | Purpose | Status |
 |------|---------|--------|
 | `sim_env/` | Cluster simulator | `cluster_env.py` (Gymnasium env), `mdp_design.md` (short MDP spec), `README.md` (detailed algorithm and code guide) |
-| `agents/` | Baseline heuristics and RL agents | `base_policy.py` (`BasePolicy`, `select_action(obs)`), `baselines.py` (FIFO, SJF, Greedy) |
+| `agents/` | Baseline heuristics and RL agents | `base_policy.py` (`BasePolicy`, `select_action(obs)`), `baselines.py` (FIFO, SJF, Greedy, EASY) |
 | `data/` | Real cluster logs and datasets | Empty (`.gitkeep` only) |
 | `notebooks/` | Jupyter notebooks for analysis and prototyping | Empty (`.gitkeep` only) |
 | `utils/` | Helpers, data parsers, evaluation metrics | `evaluation.py` (`run_episode` -> metrics dict) |
@@ -114,7 +114,7 @@ changes.
 
 1. Richer simulator: per-job records and metrics, processor-dependent runtimes,
    continuous job arrivals, action masking, normalization.
-2. Baselines (FIFO, SJF, Greedy done; later EASY Backfilling) and an evaluation framework.
+2. Baselines (FIFO, SJF, Greedy, and EASY Backfilling done) and an evaluation framework.
 3. Real data analysis (college cluster logs).
 4. RL agent (e.g. Deep Q-Learning, PUCT, as in `README.md`).
 5. Experiments: benchmark the agent against the baselines.
