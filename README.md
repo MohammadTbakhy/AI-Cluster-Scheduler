@@ -26,6 +26,8 @@ pip install -r requirements.txt
 python sim_env/cluster_env.py               # simulator smoke test (random actions)
 python run_baselines.py                     # benchmark FIFO / SJF / Greedy / EASY on seeds 0..9
 python run_baselines.py --seeds 0 --verbose # trace every scheduling decision
+python run_baselines.py --list-scenarios    # named presets: default, high_load, online, realistic, ...
+python run_baselines.py --scenario realistic # benchmark on a preset (flags such as --n-gpus override it)
 python run_baselines.py --arrival-rate 0.7 --max-arrivals 20 --n-jobs 5   # jobs arrive during the episode
 python run_baselines.py --gpu-heavy-on-cpu-factor 3                      # GPU-heavy job is 3x slower on a CPU
 python -m pytest                            # run the tests

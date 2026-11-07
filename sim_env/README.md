@@ -8,6 +8,7 @@ Related files:
 |------|------|
 | `mdp_design.md` | Short MDP design (state, action, reward) |
 | `cluster_env.py` | Gymnasium environment that runs the simulator |
+| `scenarios.py` | Named, reproducible configurations (`default`, `high_load`, `gpu_bottleneck`, `slow_misallocation`, `online`, `realistic`), `make_env(name, **overrides)` and `split_seeds` for train/test seeds |
 | `job_sources.py` | Where jobs come from: `SyntheticJobSource` (random, default) and `TraceJobSource` (replay a trace with arrival times) |
 | `constants.py` | Job-type and machine-type encodings (re-exported by `cluster_env.py`) |
 | This file | Detailed algorithm and code walkthrough |
@@ -319,6 +320,18 @@ while not (terminated or truncated):
 
 print(info["jobs_completed"], info["sim_time"])
 ```
+
+### Scenario presets
+
+```python
+from sim_env.scenarios import make_env, split_seeds
+
+env = make_env("realistic")                 # a named configuration
+env = make_env("online", n_gpus=4)          # preset + single overrides
+train_seeds, test_seeds = split_seeds(n_train=100, n_test=20)   # disjoint seed lists
+```
+
+Train the agent only on `train_seeds` and report results on `test_seeds`. `python run_baselines.py --list-scenarios` prints the descriptions.
 
 ### Replaying a job trace
 
