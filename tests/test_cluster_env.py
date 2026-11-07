@@ -46,3 +46,44 @@ def test_action_mask_wait_is_always_valid():
     env = ClusterEnv(n_cpus=1, n_gpus=0)
     env.reset(seed=0, options={"n_jobs": 1})
     assert env.action_masks()[env.wait_action]
+
+
+# ----- Per-job records --------------------------------------------------------
+
+
+def test_records_have_exact_times_in_single_machine_case():
+    # One CPU, FIFO-like: assign job 0 at t=0, then the other job once it is free.
+    env = ClusterEnv(n_cpus=1, n_gpus=0)
+    obs, _ = env.reset(seed=0, options={"n_jobs": 2})
+    first = int(obs["job_exec_time"][0])
+    second = int(obs["job_exec_time"][1])
+
+    terminated = truncated = False
+    while not (terminated or truncated):
+        free = obs["machine_busy"][0] == 0 and obs["job_type"][0] != 0
+        obs, _, terminated, truncated, _ = env.step(0 if free else env.wait_action)
+
+    a, b = env.job_records()
+    assert (a["arrival_time"], a["start_time"], a["finish_time"]) == (0, 0, first)
+    assert (b["arrival_time"], b["start_time"], b["finish_time"]) == (0, first, first + second)
+    assert a["machine"] == b["machine"] == 0
+    assert a["run_time"] == first and b["run_time"] == second
+    assert [j["id"] for j in env.completed_jobs] == [0, 1]
+
+
+def test_unstarted_jobs_have_no_start_or_finish():
+    env = ClusterEnv(n_cpus=1, n_gpus=0)
+    env.reset(seed=0, options={"n_jobs": 3})
+    env.step(env.wait_action)
+    for job in env.job_records():
+        assert job["start_time"] is None and job["finish_time"] is None
+        assert job["machine"] is None
+
+
+def test_reset_clears_records():
+    env = ClusterEnv()
+    env.reset(seed=0)
+    env.step(0)
+    env.reset(seed=0)
+    assert len(env.job_records()) == env.n_initial_jobs
+    assert env.completed_jobs == []

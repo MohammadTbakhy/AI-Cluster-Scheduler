@@ -45,3 +45,17 @@ def test_evaluation_handles_empty_queue_safely():
     # Testing that avg_wait calculation doesn't throw ZeroDivisionError
     r = run_episode(env, FIFOPolicy(env), seed=0, n_jobs=1)
     assert r["avg_wait"] == 0.0
+
+
+def test_turnaround_and_slowdown_single_machine():
+    # Job A: waits 0, turnaround = first, slowdown 1.0.
+    # Job B: waits `first`, turnaround = first + second.
+    env = ClusterEnv(n_cpus=1, n_gpus=0)
+    obs, _ = env.reset(seed=0, options={"n_jobs": 2})
+    first = float(obs["job_exec_time"][0])
+    second = float(obs["job_exec_time"][1])
+
+    r = run_episode(env, FIFOPolicy(env), seed=0, n_jobs=2)
+    assert r["avg_turnaround"] == (first + (first + second)) / 2
+    assert r["avg_slowdown"] == (1.0 + (first + second) / second) / 2
+    assert r["jobs_total"] == r["jobs_completed"] == 2

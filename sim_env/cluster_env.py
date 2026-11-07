@@ -185,6 +185,10 @@ class ClusterEnv(gym.Env):
             allocated_job_type = int(job["job_type"])
             self._machine_busy[machine_index] = 1
             self._machine_ttc[machine_index] = float(job["exec_time"])
+            job["start_time"] = self.sim_time
+            job["run_time"] = float(job["exec_time"])
+            job["machine"] = machine_index
+            self._running_jobs[machine_index] = job
             assigned = True
             if (
                 allocated_job_type == JOB_TYPE_GPU_HEAVY
@@ -204,6 +208,10 @@ class ClusterEnv(gym.Env):
         self._machine_ttc[completed_mask] = 0.0
         self._machine_busy[completed_mask] = 0
         self.jobs_completed += finished
+        for machine_index in np.flatnonzero(completed_mask):
+            done = self._running_jobs.pop(int(machine_index))
+            done["finish_time"] = self.sim_time
+            self.completed_jobs.append(done)
 
         for job in self.job_queue:
             job["wait_time"] = min(job["wait_time"] + 1.0, self.max_wait_time)
@@ -248,6 +256,11 @@ class ClusterEnv(gym.Env):
         self.episode_steps = 0
         self.jobs_completed = 0
         self.job_queue: list[dict] = []
+        # Per-job records: every job ever created, the finished ones, and the
+        # jobs currently running (machine index -> job).
+        self._all_jobs: list[dict] = []
+        self.completed_jobs: list[dict] = []
+        self._running_jobs: dict[int, dict] = {}
         self._machine_busy = np.zeros(self.n_machines, dtype=np.int8)
         self._machine_ttc = np.zeros(self.n_machines, dtype=np.float32)
         self._job_exec_time = np.zeros(MAX_QUEUE_OBSERVE, dtype=np.float32)
@@ -261,7 +274,29 @@ class ClusterEnv(gym.Env):
         exec_time = float(
             self.np_random.integers(self.min_job_time, self.max_job_time + 1)
         )
-        return {"exec_time": exec_time, "job_type": job_type, "wait_time": 0.0}
+        job = {
+            "id": len(self._all_jobs),
+            "exec_time": exec_time,
+            "job_type": job_type,
+            "wait_time": 0.0,
+            "arrival_time": self.sim_time,
+            "start_time": None,
+            "finish_time": None,
+            "machine": None,
+            "run_time": None,
+        }
+        self._all_jobs.append(job)
+        return job
+
+    def job_records(self) -> list[dict]:
+        """Copies of the records of every job created so far, ordered by job id.
+
+        Each record has: id, exec_time, job_type, arrival_time, start_time,
+        finish_time, machine, run_time (actual time on the machine). ``start_time`` / ``finish_time`` / ``machine`` are
+        None until the job starts / finishes. Times are simulation time units.
+        This is for evaluation only; policies must decide from ``obs``.
+        """
+        return [dict(job) for job in self._all_jobs]
 
     def _sync_obs_from_state(self) -> None:
         self._job_exec_time.fill(0.0)
