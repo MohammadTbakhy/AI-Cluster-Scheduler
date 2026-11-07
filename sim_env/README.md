@@ -381,5 +381,6 @@ Useful `info` fields:
 - By default no new jobs arrive during an episode (the queue is fixed at `reset`); set `arrival_rate` and `max_arrivals` to enable arrivals
 - The heterogeneity penalty is one-directional by default (GPU-heavy on CPU); set `wasted_gpu_penalty` to also penalize CPU-heavy on GPU
 - The agent sees only the first 10 jobs, but `queue_length` in the observation tells it the true queue size
+- EASY Backfilling compares a candidate's nominal runtime with the reservation time, which is exact in every preset but approximate if a job's *preferred* machine type is given a factor other than 1.0 (see the `EASYBackfillPolicy` docstring)
 - By default runtime is the same on every machine; set `runtime_factors` so a bad placement is physically slower, not only a reward penalty
 - Invalid actions are still a no-op (a lost step); use `action_masks()` to avoid them

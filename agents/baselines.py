@@ -122,6 +122,14 @@ class EASYBackfillPolicy(BasePolicy):
           - The candidate job's execution time <= T_res (it completes before HOL's
             reservation begins).
     4. If no candidate job can be backfilled, WAIT for a machine to free up.
+
+    Limitation with ``runtime_factors``: the reservation time ``t_res`` comes from
+    the machines' real remaining times (always exact), but a candidate's runtime
+    is compared as the nominal ``job_exec_time`` the policy sees. That is exact
+    whenever jobs run on their preferred machine type at factor 1.0, which is the
+    case in every preset of ``sim_env/scenarios.py`` (only GPU-heavy-on-CPU is
+    slowed, and EASY never places a job there). It would be approximate if a
+    preferred pairing were given a factor other than 1.0.
     """
 
     name = "EASY"
