@@ -262,3 +262,32 @@ def test_observation_stays_in_space_during_a_whole_episode():
     while not (terminated or truncated):
         obs, _, terminated, truncated, _ = env.step(env.action_space.sample())
         assert env.observation_space.contains(obs)
+
+
+# ----- Gymnasium compliance ---------------------------------------------------
+
+
+def test_env_passes_gymnasium_check_env():
+    from gymnasium.utils.env_checker import check_env
+
+    check_env(ClusterEnv(), skip_render_check=True)
+    check_env(ClusterEnv(arrival_rate=0.5, max_arrivals=5), skip_render_check=True)
+
+
+def test_env_is_registered_with_gymnasium():
+    import gymnasium as gym
+
+    env = gym.make("ClusterScheduler-v0", n_cpus=2, n_gpus=1)
+    obs, info = env.reset(seed=0)
+    assert env.unwrapped.n_machines == 3
+    assert env.observation_space.contains(obs)
+
+
+def test_internal_remaining_time_is_not_clipped_by_observation_bounds():
+    # max_exec_time is only the observation bound; the real remaining time of a
+    # running job must stay exact even when it is larger than that bound.
+    env = ClusterEnv(n_cpus=1, n_gpus=0, min_job_time=10, max_job_time=10, max_exec_time=10)
+    env.reset(seed=0, options={"n_jobs": 1})
+    obs, *_ = env.step(0)
+    assert obs["machine_time_to_completion"][0] == 9.0
+    assert env._machine_ttc[0] == 9.0

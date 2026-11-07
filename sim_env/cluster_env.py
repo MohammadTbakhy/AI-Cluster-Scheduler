@@ -396,12 +396,15 @@ class ClusterEnv(gym.Env):
             self._job_exec_time[i] = min(float(job["exec_time"]), self.max_exec_time)
             self._job_type[i] = int(job["job_type"])
             self._job_wait_time[i] = min(float(job["wait_time"]), self.max_wait_time)
-        np.clip(self._machine_ttc, 0.0, self.max_exec_time, out=self._machine_ttc)
 
     def _get_obs(self) -> dict:
         return {
             "machine_busy": self._machine_busy.copy(),
-            "machine_time_to_completion": self._machine_ttc.copy(),
+            # Clip only the copy handed to the agent; the internal remaining
+            # time must never be altered by the observation bounds.
+            "machine_time_to_completion": np.clip(
+                self._machine_ttc, 0.0, self.max_exec_time
+            ),
             "job_exec_time": self._job_exec_time.copy(),
             "job_type": self._job_type.copy(),
             "job_wait_time": self._job_wait_time.copy(),
@@ -420,6 +423,12 @@ class ClusterEnv(gym.Env):
             "jobs_completed": self.jobs_completed,
             "action_mask": self.action_masks(),
         }
+
+
+# Make the env available as gym.make("ClusterScheduler-v0") once this module is imported.
+ENV_ID = "ClusterScheduler-v0"
+if ENV_ID not in gym.registry:
+    gym.register(id=ENV_ID, entry_point="sim_env.cluster_env:ClusterEnv")
 
 
 if __name__ == "__main__":

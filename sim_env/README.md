@@ -314,6 +314,8 @@ while not (terminated or truncated):
 print(info["jobs_completed"], info["sim_time"])
 ```
 
+The env is also registered with Gymnasium once `sim_env.cluster_env` is imported, so it can be created with `gym.make("ClusterScheduler-v0", n_cpus=2)`. It passes `gymnasium.utils.env_checker.check_env`.
+
 Useful `info` fields:
 
 - `assigned`, `invalid_action`, `misallocated`, `wasted_gpu`
