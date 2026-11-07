@@ -18,22 +18,33 @@ tuple (observation, reward, terminated, truncated, info).
 from __future__ import annotations
 
 import math
+import sys
+from pathlib import Path
 
 import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 
+if __package__ in (None, ""):
+    # Started as a script (``python sim_env/cluster_env.py``): put the repository
+    # root on the path so the ``sim_env.*`` imports below work.
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from sim_env.constants import (  # noqa: E402  (re-exported: other modules import them from here)
+    JOB_TYPE_CPU_HEAVY,
+    JOB_TYPE_EMPTY,
+    JOB_TYPE_GPU_HEAVY,
+    MACHINE_CPU,
+    MACHINE_GPU,
+    N_JOB_TYPES,
+)
+from sim_env.job_sources import JobSource, SyntheticJobSource  # noqa: E402
+
 # Observed prefix of the waiting queue (MDP: first 10 jobs).
 MAX_QUEUE_OBSERVE = 10
 
-# job_type encoding: 0 = empty slot, 1 = CPU-heavy, 2 = GPU-heavy
-JOB_TYPE_EMPTY = 0
-JOB_TYPE_CPU_HEAVY = 1
-JOB_TYPE_GPU_HEAVY = 2
-N_JOB_TYPES = 3
-
-MACHINE_CPU = 0
-MACHINE_GPU = 1
+# job_type encoding (see sim_env/constants.py):
+# 0 = empty slot, 1 = CPU-heavy, 2 = GPU-heavy; machines: 0 = CPU, 1 = GPU.
 
 WAIT_PENALTY = -1.0
 COMPLETION_REWARD = 10.0
@@ -60,37 +71,31 @@ class ClusterEnv(gym.Env):
         max_arrivals: int | None = None,
         runtime_factors: dict[tuple[int, int], float] | None = None,
         wasted_gpu_penalty: float = 0.0,
+        job_source: JobSource | None = None,
         render_mode: str | None = None,
     ) -> None:
         super().__init__()
         if n_cpus < 0 or n_gpus < 0 or (n_cpus + n_gpus) < 1:
             raise ValueError("Need at least one processor (CPU and/or GPU).")
-        if n_initial_jobs < 1:
-            raise ValueError("n_initial_jobs must be at least 1.")
-        if min_job_time < 1 or max_job_time < min_job_time:
-            raise ValueError("Job times must satisfy 1 <= min_job_time <= max_job_time.")
-        if arrival_rate < 0:
-            raise ValueError("arrival_rate must be >= 0.")
-        if arrival_rate > 0 and (max_arrivals is None or max_arrivals < 1):
-            raise ValueError(
-                "max_arrivals (>= 1) is required when arrival_rate > 0, "
-                "otherwise the episode could never terminate."
-            )
-
         self.n_cpus = n_cpus
         self.n_gpus = n_gpus
         self.n_machines = n_cpus + n_gpus
-        self.n_initial_jobs = n_initial_jobs
-        self.min_job_time = int(min_job_time)
-        self.max_job_time = int(max_job_time)
+        # Where jobs come from. By default: random jobs built from the
+        # n_initial_jobs / min_job_time / max_job_time / arrival_rate /
+        # max_arrivals arguments; pass ``job_source`` (e.g. a TraceJobSource) to
+        # replay other jobs, in which case those five arguments are ignored.
+        self.job_source = job_source or SyntheticJobSource(
+            n_initial_jobs=n_initial_jobs,
+            min_job_time=min_job_time,
+            max_job_time=max_job_time,
+            arrival_rate=arrival_rate,
+            max_arrivals=max_arrivals,
+        )
+        self.n_initial_jobs = self.job_source.default_n_jobs
         self.max_exec_time = float(max_exec_time)
         self.max_wait_time = float(max_wait_time)
         self.max_queue_length = float(max_queue_length)
         self.max_episode_steps = int(max_episode_steps)
-        # Online arrivals: each step, Poisson(arrival_rate) new jobs join the
-        # queue, up to max_arrivals new jobs per episode. 0.0 = fixed queue.
-        self.arrival_rate = float(arrival_rate)
-        self.max_arrivals = int(max_arrivals) if max_arrivals is not None else 0
         self.render_mode = render_mode
 
         # Extra reward (<= 0) when a CPU-heavy job occupies a GPU, i.e. the
@@ -113,7 +118,7 @@ class ClusterEnv(gym.Env):
             if factor <= 0:
                 raise ValueError("runtime_factors values must be > 0.")
             self.runtime_factors[key] = float(factor)
-        if self._runtime(self.max_job_time, max(self.runtime_factors.values())) > self.max_exec_time:
+        if self._runtime(self.job_source.max_runtime, max(self.runtime_factors.values())) > self.max_exec_time:
             raise ValueError(
                 "The slowest possible runtime exceeds max_exec_time; "
                 "increase max_exec_time or lower the factors."
@@ -202,13 +207,15 @@ class ClusterEnv(gym.Env):
         super().reset(seed=seed)
         self._reset_internal_state()
 
-        n_jobs = self.n_initial_jobs
+        n_jobs = None  # None = the job source's default
         if options and "n_jobs" in options:
             n_jobs = int(options["n_jobs"])
             if n_jobs < 1:
                 raise ValueError("n_jobs in options must be at least 1.")
 
-        self.job_queue = [self._sample_job() for _ in range(n_jobs)]
+        self.job_source.reset()
+        for spec in self.job_source.initial_jobs(self.np_random, n_jobs):
+            self.job_queue.append(self._new_job(spec))
         self._sync_obs_from_state()
         return self._get_obs(), self._get_info()
 
@@ -291,7 +298,7 @@ class ClusterEnv(gym.Env):
 
         terminated = (
             len(self.job_queue) == 0
-            and self._arrivals_left == 0
+            and not self.job_source.has_pending_arrivals()
             and not bool(np.any(self._machine_busy))
         )
         truncated = self.episode_steps >= self.max_episode_steps and not terminated
@@ -330,7 +337,6 @@ class ClusterEnv(gym.Env):
         self.episode_steps = 0
         self.jobs_completed = 0
         self.job_queue: list[dict] = []
-        self._arrivals_left = self.max_arrivals if self.arrival_rate > 0 else 0
         # Per-job records: every job ever created, the finished ones, and the
         # jobs currently running (machine index -> job).
         self._all_jobs: list[dict] = []
@@ -342,13 +348,10 @@ class ClusterEnv(gym.Env):
         self._job_type = np.zeros(MAX_QUEUE_OBSERVE, dtype=np.int64)
         self._job_wait_time = np.zeros(MAX_QUEUE_OBSERVE, dtype=np.float32)
 
-    def _sample_job(self) -> dict:
-        job_type = int(
-            self.np_random.integers(JOB_TYPE_CPU_HEAVY, JOB_TYPE_GPU_HEAVY + 1)
-        )
-        exec_time = float(
-            self.np_random.integers(self.min_job_time, self.max_job_time + 1)
-        )
+    def _new_job(self, spec: dict) -> dict:
+        """Create the record of a job that joins the queue right now."""
+        exec_time = float(spec["exec_time"])
+        job_type = int(spec["job_type"])
         job = {
             "id": len(self._all_jobs),
             "exec_time": exec_time,
@@ -369,13 +372,9 @@ class ClusterEnv(gym.Env):
         return float(max(1, math.ceil(exec_time * factor - 1e-9)))
 
     def _add_arrivals(self) -> None:
-        """Append this step's Poisson arrivals to the queue (if any are left)."""
-        if self._arrivals_left <= 0:
-            return
-        n_new = min(int(self.np_random.poisson(self.arrival_rate)), self._arrivals_left)
-        for _ in range(n_new):
-            self.job_queue.append(self._sample_job())
-        self._arrivals_left -= n_new
+        """Append the jobs the source says arrive at the current time."""
+        for spec in self.job_source.arrivals(self.np_random, self.sim_time):
+            self.job_queue.append(self._new_job(spec))
 
     def job_records(self) -> list[dict]:
         """Copies of the records of every job created so far, ordered by job id.

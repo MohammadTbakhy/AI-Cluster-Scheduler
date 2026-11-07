@@ -1,0 +1,6 @@
+arrival_time,runtime,job_type
+0,4,cpu
+0,3,gpu
+2,5,gpu
+2,1,cpu
+7,6,cpu

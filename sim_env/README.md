@@ -8,6 +8,8 @@ Related files:
 |------|------|
 | `mdp_design.md` | Short MDP design (state, action, reward) |
 | `cluster_env.py` | Gymnasium environment that runs the simulator |
+| `job_sources.py` | Where jobs come from: `SyntheticJobSource` (random, default) and `TraceJobSource` (replay a trace with arrival times) |
+| `constants.py` | Job-type and machine-type encodings (re-exported by `cluster_env.py`) |
 | This file | Detailed algorithm and code walkthrough |
 
 ---
@@ -172,6 +174,7 @@ Default constructor arguments:
 | `max_arrivals` | `None` | Cap on new jobs per episode; required when `arrival_rate > 0` |
 | `runtime_factors` | `None` | `{(job_type, machine_type): factor}` runtime multipliers. Default 1.0 everywhere |
 | `wasted_gpu_penalty` | 0.0 | Reward (<= 0) when a CPU-heavy job is placed on a GPU. 0 = off |
+| `job_source` | `None` | A `JobSource` to take jobs from. `None` builds a `SyntheticJobSource` from `n_initial_jobs`, `min_job_time`, `max_job_time`, `arrival_rate`, `max_arrivals` (these five are ignored when a source is given) |
 | `render_mode` | `None` | If `"human"`, `render()` prints the state |
 
 Machine order is fixed: all CPUs first, then all GPUs, stored in `machine_types`.
@@ -245,12 +248,12 @@ If a job with runtime 1 is assigned, time then advances by 1 immediately, so tha
 | Method | Role |
 |--------|------|
 | `_reset_internal_state` | Zero counters, arrays, and the queue |
-| `_sample_job` | Random job: type 1 or 2, runtime in `[min_job_time, max_job_time]` |
+| `_new_job` | Turn a job spec from the job source into a queue record (id, arrival time, ...) |
 | `_sync_obs_from_state` | Copy the first 10 jobs and machine times into observation arrays |
 | `_get_obs` | Return a copy so the agent cannot mutate internal state |
 | `_get_info` | Diagnostics: time, queue length, completed count, `action_mask` |
 | `action_masks` | Boolean mask of valid actions (job exists and machine idle; WAIT always valid) |
-| `_add_arrivals` | Add this step's Poisson arrivals to the queue (when `arrival_rate > 0`) |
+| `_add_arrivals` | Add the jobs the job source says arrive now (Poisson arrivals or trace jobs) |
 | `_runtime` | Actual runtime = `ceil(exec_time * factor)`, at least 1 |
 | `job_records` | Copies of all per-job records (for evaluation only) |
 | `render` | Print a snapshot when `render_mode="human"` |
@@ -314,6 +317,21 @@ while not (terminated or truncated):
 print(info["jobs_completed"], info["sim_time"])
 ```
 
+### Replaying a job trace
+
+Jobs can come from a CSV file with the columns `arrival_time`, `runtime` and `job_type` (`cpu`/`gpu`):
+
+```python
+from sim_env.cluster_env import ClusterEnv
+from sim_env.job_sources import TraceJobSource
+from utils.trace_loader import load_trace_csv
+
+trace = load_trace_csv("data/my_trace.csv", time_unit=60)   # seconds -> 1-minute steps
+env = ClusterEnv(job_source=TraceJobSource(trace), max_exec_time=500)
+```
+
+Jobs with `arrival_time <= 0` form the initial queue; the others join the queue when the simulation reaches their arrival time. Replay is deterministic (the seed is not used). `reset(options={"n_jobs": n})` uses only the first `n` jobs of the trace. If a trace has long jobs, raise `max_exec_time` (the env refuses a runtime above it). A small example is in `tests/data/sample_trace.csv`.
+
 The env is also registered with Gymnasium once `sim_env.cluster_env` is imported, so it can be created with `gym.make("ClusterScheduler-v0", n_cpus=2)`. It passes `gymnasium.utils.env_checker.check_env`.
 
 Useful `info` fields:
@@ -338,7 +356,7 @@ Useful `info` fields:
 
 ## 7. Current limitations
 
-- Jobs are sampled randomly; there are no real cluster logs yet
+- Jobs are sampled randomly by default; real logs can be replayed with `TraceJobSource`, but no real college-cluster logs are in the repo yet
 - By default no new jobs arrive during an episode (the queue is fixed at `reset`); set `arrival_rate` and `max_arrivals` to enable arrivals
 - The heterogeneity penalty is one-directional by default (GPU-heavy on CPU); set `wasted_gpu_penalty` to also penalize CPU-heavy on GPU
 - The agent sees only the first 10 jobs, but `queue_length` in the observation tells it the true queue size
