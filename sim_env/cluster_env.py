@@ -125,6 +125,22 @@ class ClusterEnv(gym.Env):
         machine_index = action % self.n_machines
         return job_index, machine_index
 
+    def action_masks(self) -> np.ndarray:
+        """Boolean mask over all actions: True where the action is valid now.
+
+        An assignment (job, machine) is valid when the job exists in the queue
+        and the machine is idle. WAIT is always valid. Agents can use this mask
+        to avoid wasting a time step on an invalid action.
+        """
+        mask = np.zeros(self.n_assign_actions + 1, dtype=bool)
+        free = self._machine_busy == 0
+        n_visible = min(len(self.job_queue), MAX_QUEUE_OBSERVE)
+        for job_index in range(n_visible):
+            start = job_index * self.n_machines
+            mask[start : start + self.n_machines] = free
+        mask[self.wait_action] = True
+        return mask
+
     def reset(
         self,
         *,
@@ -274,6 +290,7 @@ class ClusterEnv(gym.Env):
             "sim_time": self.sim_time,
             "queue_length": len(self.job_queue),
             "jobs_completed": self.jobs_completed,
+            "action_mask": self.action_masks(),
         }
 
 
