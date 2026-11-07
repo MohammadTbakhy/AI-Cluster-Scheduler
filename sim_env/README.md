@@ -166,7 +166,12 @@ Default constructor arguments:
 | `min_job_time` / `max_job_time` | 1 / 10 | Random job runtime range |
 | `max_exec_time` | 100 | Upper bound in the observation space for runtimes |
 | `max_wait_time` | 1000 | Upper bound for waiting times in the observation |
+| `max_queue_length` | 1000 | Upper bound for `queue_length` in the observation |
 | `max_episode_steps` | 1000 | Truncation limit |
+| `arrival_rate` | 0.0 | Mean new jobs per step (Poisson). 0 = fixed queue, as before |
+| `max_arrivals` | `None` | Cap on new jobs per episode; required when `arrival_rate > 0` |
+| `runtime_factors` | `None` | `{(job_type, machine_type): factor}` runtime multipliers. Default 1.0 everywhere |
+| `wasted_gpu_penalty` | 0.0 | Reward (<= 0) when a CPU-heavy job is placed on a GPU. 0 = off |
 | `render_mode` | `None` | If `"human"`, `render()` prints the state |
 
 Machine order is fixed: all CPUs first, then all GPUs, stored in `machine_types`.
@@ -187,6 +192,7 @@ This is the conceptual core: what the agent sees and what it can do.
   job_exec_time:              Box(..., shape=(10,))       # first 10 runtimes
   job_type:                   MultiDiscrete([3]*10)       # 0/1/2
   job_wait_time:              Box(0, max_wait_time)       # first 10 wait times
+  queue_length:               Box(0, max_queue_length, (1,))  # TRUE queue size
 }
 ```
 
@@ -242,14 +248,22 @@ If a job with runtime 1 is assigned, time then advances by 1 immediately, so tha
 | `_sample_job` | Random job: type 1 or 2, runtime in `[min_job_time, max_job_time]` |
 | `_sync_obs_from_state` | Copy the first 10 jobs and machine times into observation arrays |
 | `_get_obs` | Return a copy so the agent cannot mutate internal state |
-| `_get_info` | Diagnostics: time, queue length, completed count |
+| `_get_info` | Diagnostics: time, queue length, completed count, `action_mask` |
+| `action_masks` | Boolean mask of valid actions (job exists and machine idle; WAIT always valid) |
+| `_add_arrivals` | Add this step's Poisson arrivals to the queue (when `arrival_rate > 0`) |
+| `_runtime` | Actual runtime = `ceil(exec_time * factor)`, at least 1 |
+| `job_records` | Copies of all per-job records (for evaluation only) |
 | `render` | Print a snapshot when `render_mode="human"` |
 
 Each queued job is a dict:
 
 ```python
-{"exec_time": float, "job_type": int, "wait_time": float}
+{"id": int, "exec_time": float, "job_type": int, "wait_time": float,
+ "arrival_time": int, "start_time": int | None, "finish_time": int | None,
+ "machine": int | None, "run_time": float | None}
 ```
+
+`exec_time` is the nominal runtime the agent sees; `run_time` is the actual runtime on the chosen machine (they differ only when `runtime_factors` is set). `start_time`, `finish_time`, `machine` and `run_time` stay `None` until the job reaches that stage.
 
 ### 3.8 `if __name__ == "__main__"`
 
@@ -302,7 +316,8 @@ print(info["jobs_completed"], info["sim_time"])
 
 Useful `info` fields:
 
-- `assigned`, `invalid_action`, `misallocated`
+- `assigned`, `invalid_action`, `misallocated`, `wasted_gpu`
+- `action_mask` (bool array over all actions, also from `env.action_masks()`)
 - `jobs_finished_this_step`
 - `queue_length`, `jobs_completed`, `sim_time`
 
@@ -310,7 +325,7 @@ Useful `info` fields:
 
 ## 6. Next steps
 
-The simulator is ready. Upcoming project work:
+`utils/wrappers.py` provides `NormalizeObs`, a wrapper that scales every observation to [0, 1] for neural networks. The simulator is ready. Upcoming project work:
 
 1. Baseline heuristics in `agents/`: FIFO, SJF, type-aware Greedy, and EASY Backfilling (done; run `python run_baselines.py`)
 2. An RL agent (e.g. DQN) trained on `ClusterEnv`
@@ -322,7 +337,8 @@ The simulator is ready. Upcoming project work:
 ## 7. Current limitations
 
 - Jobs are sampled randomly; there are no real cluster logs yet
-- No new jobs arrive during an episode (the queue is fixed at `reset`)
-- Heterogeneity penalty is one-directional: GPU-heavy on CPU only
-- The agent sees only the first 10 jobs even if the queue is longer
-- Runtime is the same on CPU and GPU (no slowdown by machine type). That can be added later so a bad placement is physically slower, not only a reward penalty
+- By default no new jobs arrive during an episode (the queue is fixed at `reset`); set `arrival_rate` and `max_arrivals` to enable arrivals
+- The heterogeneity penalty is one-directional by default (GPU-heavy on CPU); set `wasted_gpu_penalty` to also penalize CPU-heavy on GPU
+- The agent sees only the first 10 jobs, but `queue_length` in the observation tells it the true queue size
+- By default runtime is the same on every machine; set `runtime_factors` so a bad placement is physically slower, not only a reward penalty
+- Invalid actions are still a no-op (a lost step); use `action_masks()` to avoid them

@@ -15,7 +15,7 @@ Modern computing systems run a massive number of jobs concurrently on heterogene
 * 📁 `sim_env/`: The custom simulator code (Environment) modeling the cluster. See [`sim_env/README.md`](sim_env/README.md) for a detailed explanation of the MDP algorithm and `cluster_env.py`.
 * 📁 `agents/`: The AI models (RL agents) and traditional heuristic baseline algorithms. `base_policy.py` defines the shared `select_action(obs)` interface; `baselines.py` implements FIFO, SJF, type-aware Greedy, and EASY Backfilling.
 * 📁 `notebooks/`: Jupyter Notebooks for data analysis and prototyping.
-* 📁 `utils/`: Helper functions, data parsers, and evaluation metrics (`evaluation.py`: run an episode and collect metrics).
+* 📁 `utils/`: Helper functions, data parsers, and evaluation metrics (`evaluation.py`: run an episode and collect metrics; `wrappers.py`: `NormalizeObs` observation wrapper).
 * 📁 `tests/`: `pytest` tests for the policies and metrics.
 * 📄 `run_baselines.py`: Benchmarks the baselines on the same seeds.
 * 📄 `requirements.txt`: Required Python packages.
@@ -26,9 +26,11 @@ pip install -r requirements.txt
 python sim_env/cluster_env.py               # simulator smoke test (random actions)
 python run_baselines.py                     # benchmark FIFO / SJF / Greedy / EASY on seeds 0..9
 python run_baselines.py --seeds 0 --verbose # trace every scheduling decision
+python run_baselines.py --arrival-rate 0.7 --max-arrivals 20 --n-jobs 5   # jobs arrive during the episode
+python run_baselines.py --gpu-heavy-on-cpu-factor 3                      # GPU-heavy job is 3x slower on a CPU
 python -m pytest                            # run the tests
 ```
-`run_baselines.py` reports, per policy: total reward, makespan (`sim_time` at the end), average waiting time (time from reset until a job starts), and number of misallocations (GPU-heavy job on a CPU).
+`run_baselines.py` reports, per policy: total reward, makespan (`sim_time` at the end), average waiting time (time from reset until a job starts), average slowdown (turnaround / runtime; 1.0 = never waited), and number of misallocations (GPU-heavy job on a CPU).
 
 ## 👥 Team & Supervision
 * **Supervisors:** Dr. Zur Luria & Dr. Efraim
