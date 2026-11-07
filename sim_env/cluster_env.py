@@ -54,6 +54,7 @@ class ClusterEnv(gym.Env):
         max_job_time: int = 10,
         max_exec_time: float = 100.0,
         max_wait_time: float = 1000.0,
+        max_queue_length: float = 1000.0,
         max_episode_steps: int = 1000,
         arrival_rate: float = 0.0,
         max_arrivals: int | None = None,
@@ -84,6 +85,7 @@ class ClusterEnv(gym.Env):
         self.max_job_time = int(max_job_time)
         self.max_exec_time = float(max_exec_time)
         self.max_wait_time = float(max_wait_time)
+        self.max_queue_length = float(max_queue_length)
         self.max_episode_steps = int(max_episode_steps)
         # Online arrivals: each step, Poisson(arrival_rate) new jobs join the
         # queue, up to max_arrivals new jobs per episode. 0.0 = fixed queue.
@@ -144,6 +146,13 @@ class ClusterEnv(gym.Env):
                     low=0.0,
                     high=self.max_wait_time,
                     shape=(MAX_QUEUE_OBSERVE,),
+                    dtype=np.float32,
+                ),
+                # True queue size, including the jobs beyond the 10 visible slots.
+                "queue_length": spaces.Box(
+                    low=0.0,
+                    high=self.max_queue_length,
+                    shape=(1,),
                     dtype=np.float32,
                 ),
             }
@@ -314,6 +323,7 @@ class ClusterEnv(gym.Env):
         print(f"  job_type:     {obs['job_type']}")
         print(f"  job_exec:     {obs['job_exec_time']}")
         print(f"  job_wait:     {obs['job_wait_time']}")
+        print(f"  queue_length: {obs['queue_length']}")
 
     def _reset_internal_state(self) -> None:
         self.sim_time = 0
@@ -395,6 +405,10 @@ class ClusterEnv(gym.Env):
             "job_exec_time": self._job_exec_time.copy(),
             "job_type": self._job_type.copy(),
             "job_wait_time": self._job_wait_time.copy(),
+            "queue_length": np.array(
+                [min(float(len(self.job_queue)), self.max_queue_length)],
+                dtype=np.float32,
+            ),
         }
 
     def _get_info(self) -> dict:

@@ -240,3 +240,25 @@ def test_wasted_gpu_penalty_must_be_non_positive():
 
     with pytest.raises(ValueError):
         ClusterEnv(wasted_gpu_penalty=2.0)
+
+
+# ----- Observation: true queue length ----------------------------------------
+
+
+def test_observation_reports_true_queue_length_beyond_visible_jobs():
+    env = ClusterEnv(n_initial_jobs=25)
+    obs, info = env.reset(seed=0)
+    assert obs["queue_length"][0] == 25  # only 10 jobs are visible
+    assert (obs["job_type"] != 0).sum() == 10
+    assert env.observation_space.contains(obs)
+    obs, *_ = env.step(0)
+    assert obs["queue_length"][0] == 24
+
+
+def test_observation_stays_in_space_during_a_whole_episode():
+    env = ClusterEnv(arrival_rate=1.0, max_arrivals=10)
+    obs, _ = env.reset(seed=2)
+    terminated = truncated = False
+    while not (terminated or truncated):
+        obs, _, terminated, truncated, _ = env.step(env.action_space.sample())
+        assert env.observation_space.contains(obs)
