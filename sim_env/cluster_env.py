@@ -58,6 +58,7 @@ class ClusterEnv(gym.Env):
         arrival_rate: float = 0.0,
         max_arrivals: int | None = None,
         runtime_factors: dict[tuple[int, int], float] | None = None,
+        wasted_gpu_penalty: float = 0.0,
         render_mode: str | None = None,
     ) -> None:
         super().__init__()
@@ -90,6 +91,11 @@ class ClusterEnv(gym.Env):
         self.max_arrivals = int(max_arrivals) if max_arrivals is not None else 0
         self.render_mode = render_mode
 
+        # Extra reward (<= 0) when a CPU-heavy job occupies a GPU, i.e. the
+        # opposite direction of MISALLOCATION_PENALTY. 0.0 = not penalized.
+        if wasted_gpu_penalty > 0:
+            raise ValueError("wasted_gpu_penalty must be <= 0 (it is a penalty).")
+        self.wasted_gpu_penalty = float(wasted_gpu_penalty)
         # Runtime multiplier per (job_type, machine_type); 1.0 = the job's
         # nominal exec_time. E.g. {(JOB_TYPE_GPU_HEAVY, MACHINE_CPU): 3.0} makes a
         # GPU-heavy job take 3x longer on a CPU. Actual runtime is rounded up to a
@@ -204,6 +210,7 @@ class ClusterEnv(gym.Env):
         assigned = False
         invalid_action = False
         misallocated = False
+        wasted_gpu = False
         allocated_job_type: int | None = None
 
         if action_int == self.wait_action:
@@ -236,6 +243,11 @@ class ClusterEnv(gym.Env):
                 and self.machine_types[machine_index] == MACHINE_CPU
             ):
                 misallocated = True
+            if (
+                allocated_job_type == JOB_TYPE_CPU_HEAVY
+                and self.machine_types[machine_index] == MACHINE_GPU
+            ):
+                wasted_gpu = True
 
         # Advance simulated time by one step and update machine / queue state.
         self.sim_time += 1
@@ -261,6 +273,8 @@ class ClusterEnv(gym.Env):
         reward += COMPLETION_REWARD * finished
         if misallocated:
             reward += MISALLOCATION_PENALTY
+        if wasted_gpu:
+            reward += self.wasted_gpu_penalty
 
         # New jobs join at the end of the step: they were not waiting during it
         # (no penalty yet) and become visible in the next observation.
@@ -280,6 +294,7 @@ class ClusterEnv(gym.Env):
                 "assigned": assigned,
                 "invalid_action": invalid_action,
                 "misallocated": misallocated,
+                "wasted_gpu": wasted_gpu,
                 "jobs_finished_this_step": finished,
                 "allocated_job_type": allocated_job_type,
             }

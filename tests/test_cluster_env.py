@@ -203,3 +203,40 @@ def test_runtime_factor_validation():
         ClusterEnv(runtime_factors={(9, MACHINE_CPU): 2.0})
     with pytest.raises(ValueError):  # 10 * 50 > max_exec_time (100)
         ClusterEnv(runtime_factors={(JOB_TYPE_GPU_HEAVY, MACHINE_CPU): 50.0})
+
+
+# ----- Bidirectional misallocation --------------------------------------------
+
+
+def _first_step_reward(env, job_type, machine_index):
+    """Assign a first job of ``job_type`` to ``machine_index``; return (reward, info)."""
+    for seed in range(200):
+        obs, _ = env.reset(seed=seed, options={"n_jobs": 1})
+        if obs["job_type"][0] == job_type:
+            _, reward, _, _, info = env.step(machine_index)  # job 0 -> machine_index
+            return reward, info
+    raise AssertionError("no seed produced the wanted job type")
+
+
+def test_wasted_gpu_is_flagged_but_free_by_default():
+    env = ClusterEnv(n_cpus=1, n_gpus=1, min_job_time=2)
+    reward, info = _first_step_reward(env, JOB_TYPE_CPU_HEAVY, 1)  # CPU-heavy on the GPU
+    assert info["wasted_gpu"] and not info["misallocated"]
+    assert reward == 0.0  # min_job_time=2: nothing finishes in step 1; queue empty, nothing finished yet, no penalty
+
+
+def test_wasted_gpu_penalty_is_applied_only_to_cpu_heavy_on_gpu():
+    env = ClusterEnv(n_cpus=1, n_gpus=1, min_job_time=2, wasted_gpu_penalty=-3.0)
+    reward, _ = _first_step_reward(env, JOB_TYPE_CPU_HEAVY, 1)
+    assert reward == -3.0
+    reward, info = _first_step_reward(env, JOB_TYPE_CPU_HEAVY, 0)  # correct placement
+    assert reward == 0.0 and not info["wasted_gpu"]
+    reward, info = _first_step_reward(env, JOB_TYPE_GPU_HEAVY, 1)  # correct placement
+    assert reward == 0.0 and not info["wasted_gpu"]
+
+
+def test_wasted_gpu_penalty_must_be_non_positive():
+    import pytest
+
+    with pytest.raises(ValueError):
+        ClusterEnv(wasted_gpu_penalty=2.0)
