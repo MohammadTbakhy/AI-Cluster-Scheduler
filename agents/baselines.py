@@ -1,11 +1,14 @@
-"""Traditional baseline scheduling policies: FIFO, SJF, Greedy, and EASY Backfilling.
+"""Baseline scheduling policies: FIFO, SJF, Greedy, EASY Backfilling and a random one.
 
-All four only choose among visible jobs and idle machines, so any
+All of them only choose among visible jobs and idle machines, so any
 assignment they return is valid. FIFO and SJF are work-conserving: they
-return WAIT only when no assignment is possible.
+return WAIT only when no assignment is possible. ``RandomValidPolicy`` is the
+lower bound a learned agent must clearly beat.
 """
 
 from __future__ import annotations
+
+import numpy as np
 
 from sim_env.cluster_env import (
     JOB_TYPE_CPU_HEAVY,
@@ -182,3 +185,37 @@ class EASYBackfillPolicy(BasePolicy):
 
         # Step 4: No eligible job can backfill without delaying HOL
         return self._wait(f"HOL job {hol_job} waiting for reservation (t_res={t_res:g})")
+
+
+class RandomValidPolicy(BasePolicy):
+    """Pick uniformly at random among the valid actions (lower-bound baseline).
+
+    Valid actions are every (visible job, idle machine) pair plus WAIT, all with
+    the same probability. It ignores job types and runtimes, so it often
+    misallocates. The random stream is re-created from ``seed`` in ``reset()``,
+    so each episode behaves the same no matter which episodes ran before.
+    """
+
+    name = "Random"
+
+    def __init__(self, env, verbose: bool = False, seed: int = 0) -> None:
+        super().__init__(env, verbose)
+        self.seed = int(seed)
+        self._rng = np.random.default_rng(self.seed)
+
+    def reset(self) -> None:
+        super().reset()
+        self._rng = np.random.default_rng(self.seed)
+
+    def _choose(self, obs: dict) -> int:
+        valid = [
+            (job, machine)
+            for job in self._visible_jobs(obs)
+            for machine in self._free_machines(obs)
+        ]
+        # WAIT is one more equally likely option.
+        pick = int(self._rng.integers(len(valid) + 1))
+        if pick == len(valid):
+            return self._wait(f"random pick among {len(valid)} assignments + WAIT")
+        job, machine = valid[pick]
+        return self._assign(obs, job, machine)

@@ -2,6 +2,24 @@
 
 from __future__ import annotations
 
+import csv
+import json
+import math
+from pathlib import Path
+
+# Numeric per-episode metrics that evaluate_policy summarizes.
+METRIC_KEYS = (
+    "total_reward",
+    "makespan",
+    "avg_wait",
+    "avg_turnaround",
+    "avg_slowdown",
+    "misallocations",
+    "invalid_actions",
+    "jobs_total",
+    "jobs_completed",
+)
+
 
 def _mean(values: list[float]) -> float:
     return sum(values) / len(values) if values else 0.0
@@ -59,3 +77,57 @@ def run_episode(env, policy, seed: int, n_jobs: int | None = None) -> dict:
         "jobs_completed": info["jobs_completed"],
         "terminated": terminated,
     }
+
+
+def summarize(values: list[float]) -> dict:
+    """Mean, sample standard deviation and 95% confidence half-width of ``values``.
+
+    The confidence interval is ``mean +/- ci95`` using the normal approximation
+    (1.96 * std / sqrt(n)). With a single value std and ci95 are 0.
+    """
+    n = len(values)
+    if n == 0:
+        raise ValueError("Cannot summarize an empty list.")
+    mean = sum(values) / n
+    std = math.sqrt(sum((v - mean) ** 2 for v in values) / (n - 1)) if n > 1 else 0.0
+    return {"mean": mean, "std": std, "ci95": 1.96 * std / math.sqrt(n) if n > 1 else 0.0}
+
+
+def evaluate_policy(env, policy, seeds: list[int], n_jobs: int | None = None) -> dict:
+    """Run ``policy`` once per seed and summarize every metric.
+
+    Returns ``{"policy": name, "n_episodes": n, "episodes": [per-episode dicts],
+    "summary": {metric: {"mean", "std", "ci95"}}, "all_terminated": bool}``.
+    """
+    if not seeds:
+        raise ValueError("Need at least one seed.")
+    episodes = [run_episode(env, policy, seed, n_jobs=n_jobs) for seed in seeds]
+    return {
+        "policy": policy.name,
+        "n_episodes": len(episodes),
+        "episodes": episodes,
+        "summary": {key: summarize([ep[key] for ep in episodes]) for key in METRIC_KEYS},
+        "all_terminated": all(ep["terminated"] for ep in episodes),
+    }
+
+
+def export_results(results: list[dict], path: str | Path, meta: dict | None = None) -> None:
+    """Write ``evaluate_policy`` results to ``path`` (``.csv`` or ``.json``).
+
+    - ``.csv``: one row per (policy, episode).
+    - ``.json``: ``meta`` plus, for every policy, its summary and its episodes.
+    """
+    path = Path(path)
+    if path.suffix == ".csv":
+        columns = ["policy", "seed", *METRIC_KEYS, "terminated"]
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=columns, extrasaction="ignore")
+            writer.writeheader()
+            for result in results:
+                for episode in result["episodes"]:
+                    writer.writerow({"policy": result["policy"], **episode})
+    elif path.suffix == ".json":
+        payload = {"meta": meta or {}, "policies": {r["policy"]: r for r in results}}
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    else:
+        raise ValueError("Output file must end with .csv or .json.")

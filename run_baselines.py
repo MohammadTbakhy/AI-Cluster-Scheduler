@@ -6,6 +6,7 @@ Usage (from the repository root):
     python run_baselines.py --seeds 0 --verbose  # trace every decision
     python run_baselines.py --scenario realistic                   # a named preset
     python run_baselines.py --list-scenarios
+    python run_baselines.py --with-random --ci --out results.csv   # lower bound, CIs, export
     python run_baselines.py --arrival-rate 0.7 --max-arrivals 20   # online arrivals
     python run_baselines.py --gpu-heavy-on-cpu-factor 3            # misallocation is slow
 """
@@ -14,11 +15,11 @@ from __future__ import annotations
 
 import argparse
 
-from agents import EASYBackfillPolicy, FIFOPolicy, GreedyPolicy, SJFPolicy
+from agents import EASYBackfillPolicy, FIFOPolicy, GreedyPolicy, RandomValidPolicy, SJFPolicy
 from sim_env.cluster_env import ClusterEnv
 from sim_env.constants import JOB_TYPE_GPU_HEAVY, MACHINE_CPU
 from sim_env.scenarios import SCENARIOS, scenario_kwargs
-from utils.evaluation import run_episode
+from utils.evaluation import evaluate_policy, export_results
 
 POLICIES = [FIFOPolicy, SJFPolicy, GreedyPolicy, EASYBackfillPolicy]
 
@@ -42,6 +43,12 @@ def parse_args() -> argparse.Namespace:
                         help="runtime multiplier for a GPU-heavy job on a CPU")
     parser.add_argument("--wasted-gpu-penalty", type=float, default=None,
                         help="reward (<= 0) for a CPU-heavy job placed on a GPU")
+    parser.add_argument("--with-random", action="store_true",
+                        help="also run the random-valid lower-bound policy")
+    parser.add_argument("--ci", action="store_true",
+                        help="print mean +/- 95%% confidence half-width under each policy")
+    parser.add_argument("--out", metavar="FILE",
+                        help="save per-episode results to FILE (.csv) or with summaries (.json)")
     parser.add_argument("--per-seed", action="store_true", help="print every episode")
     parser.add_argument("--verbose", action="store_true", help="trace every decision")
     return parser.parse_args()
@@ -86,9 +93,13 @@ def main() -> None:
     print(header)
     print("-" * len(header))
 
-    for policy_cls in POLICIES:
+    policies = POLICIES + ([RandomValidPolicy] if args.with_random else [])
+    evaluations = []
+    for policy_cls in policies:
         policy = policy_cls(env, verbose=args.verbose)
-        results = [run_episode(env, policy, seed) for seed in args.seeds]
+        evaluation = evaluate_policy(env, policy, args.seeds)
+        evaluations.append(evaluation)
+        results = evaluation["episodes"]
 
         if args.per_seed or args.verbose:
             for r in results:
@@ -110,6 +121,20 @@ def main() -> None:
             f"{sum(r['invalid_actions'] for r in results):>8} "
             f"{str(all(r['terminated'] for r in results)):>5}"
         )
+        if args.ci:
+            summary = evaluation["summary"]
+            print(
+                f"{'':<8} {'+/-95%':>6} {summary['total_reward']['ci95']:>9.1f} "
+                f"{summary['makespan']['ci95']:>9.1f} {summary['avg_wait']['ci95']:>9.2f} "
+                f"{summary['avg_slowdown']['ci95']:>9.2f} "
+                f"{summary['misallocations']['ci95']:>9.1f}"
+            )
+
+    if args.out:
+        meta = {"scenario": args.scenario, "seeds": args.seeds, "n_cpus": env.n_cpus,
+                "n_gpus": env.n_gpus}
+        export_results(evaluations, args.out, meta)
+        print(f"\nResults saved to {args.out}")
 
 
 if __name__ == "__main__":
