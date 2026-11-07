@@ -11,12 +11,14 @@ benchmark it against the baselines. Later the simulator will use real logs from 
 college cluster.
 
 Two overarching goals:
+
 1. **Performance**: schedule jobs as efficiently as possible (low waiting time, good
    resource utilization).
 2. **Understanding**: identify the strategies the trained agent learns and extract
    simple, explainable scheduling principles from them.
 
 Concrete objectives (as listed in `README.md`):
+
 1. **Cluster Simulation**: a faithful Python simulator using real data from the college cluster.
 2. **RL Agent Development**: a Deep RL agent (e.g. Deep Q-Learning, PUCT) that decides
    which job to run, when, and on which processor.
@@ -28,17 +30,17 @@ and structure. If this file disagrees with it, follow `README.md` and point out 
 
 ## 2. Repository structure
 
-| Path | Purpose | Status |
-|------|---------|--------|
-| `sim_env/` | Cluster simulator | `cluster_env.py` (Gymnasium env), `mdp_design.md` (short MDP spec), `README.md` (detailed algorithm and code guide) |
-| `agents/` | Baseline heuristics and RL agents | `base_policy.py` (`BasePolicy`, `select_action(obs)`), `baselines.py` (FIFO, SJF, Greedy, EASY) |
-| `data/` | Real cluster logs and datasets | Empty (`.gitkeep` only) |
-| `notebooks/` | Jupyter notebooks for analysis and prototyping | Empty (`.gitkeep` only) |
-| `utils/` | Helpers, data parsers, evaluation metrics | `evaluation.py` (`run_episode` -> metrics dict) |
-| `tests/` | `pytest` tests | Policies and metrics |
-| `run_baselines.py` | Benchmark runner for the baselines | |
-| `requirements.txt` | Python dependencies (`gymnasium`, `numpy`, `pytest`, unpinned) | |
-| `README.md` | Project-level overview | |
+| Path               | Purpose                                                        | Status                                                                                                              |
+| ------------------ | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `sim_env/`         | Cluster simulator                                              | `cluster_env.py` (Gymnasium env), `mdp_design.md` (short MDP spec), `README.md` (detailed algorithm and code guide) |
+| `agents/`          | Baseline heuristics and RL agents                              | `base_policy.py` (`BasePolicy`, `select_action(obs)`), `baselines.py` (FIFO, SJF, Greedy, EASY)                     |
+| `data/`            | Real cluster logs and datasets                                 | Empty (`.gitkeep` only)                                                                                             |
+| `notebooks/`       | Jupyter notebooks for analysis and prototyping                 | Empty (`.gitkeep` only)                                                                                             |
+| `utils/`           | Helpers, data parsers, evaluation metrics                      | `evaluation.py` (`run_episode` -> metrics dict)                                                                     |
+| `tests/`           | `pytest` tests                                                 | Policies and metrics                                                                                                |
+| `run_baselines.py` | Benchmark runner for the baselines                             |                                                                                                                     |
+| `requirements.txt` | Python dependencies (`gymnasium`, `numpy`, `pytest`, unpinned) |                                                                                                                     |
+| `README.md`        | Project-level overview                                         |                                                                                                                     |
 
 ## 3. Current state of the simulator
 
@@ -53,14 +55,15 @@ and structure. If this file disagrees with it, follow `README.md` and point out 
   the last index is WAIT (`10 * n_machines`, so 61 actions by default). Invalid actions
   (missing job or busy machine) are a no-op and time still advances. No action masking yet.
 - **Reward** per step: `WAIT_PENALTY` (-1) x jobs still in the queue
-  + `COMPLETION_REWARD` (+10) x jobs finished this step
-  + `MISALLOCATION_PENALTY` (-5) if a GPU-heavy job was placed on a CPU.
+  - `COMPLETION_REWARD` (+10) x jobs finished this step
+  - `MISALLOCATION_PENALTY` (-5) if a GPU-heavy job was placed on a CPU.
 - **Episode end**: `terminated` when the queue is empty and all machines are idle;
   `truncated` when `max_episode_steps` is reached.
 - `info` keys: `assigned`, `invalid_action`, `misallocated`, `jobs_finished_this_step`,
   `allocated_job_type`, `queue_length`, `jobs_completed`, `sim_time`.
 
 Known limitations (from `sim_env/README.md`):
+
 - Jobs are sampled randomly; no real cluster logs yet.
 - No new jobs arrive during an episode (the queue is fixed at `reset`).
 - The heterogeneity penalty is one-directional (GPU-heavy on CPU only).
@@ -96,13 +99,12 @@ python -m pytest                  # run tests (config in pytest.ini)
 - Code, comments, docstrings and documentation are in English.
 - Keep results reproducible: explicit seeds, and configurable parameters instead of
   hard-coded numbers.
-- Never commit or push without an explicit request. Work happens on feature branches,
-  and Pull Requests are reviewed by the teammate.
--Git workflow: After successfully implementing a feature, proactively provide the exact Git commands (add, commit, push) with a professional commit message for me to copy. Never run these commands yourself without explaining them and getting my explicit approval.
-  
+- - Git workflow: Automatically create a local Git commit (`git add` and `git commit`) on your own after every meaningful logical unit of work (e.g., implementing a new function, adding a new file, modifying a specific component, or fixing a bug). Do not wait for my explicit request to commit.
+- Commit Messages: Write highly descriptive commit messages explaining exactly _what_ changes were made and _why_. This is essential for me to track your modifications and understand the logic behind each step.
+- **CRUCIAL:** NEVER execute `git push`. You are only allowed to make local commits. I will review the commit history and handle pushing to GitHub myself at the end.
   - Explain concepts, algorithms logic, and Git commands to me in Arabic, but keep all code, variables, docstrings, and commit messages strictly in English.
   - When implementing new baseline algorithms, include clear print statements or basic logging so I can trace the scheduling decisions step-by-step in the terminal.
-  
+
 ## 6. Documentation rule
 
 After any change that adds files, folders or run commands, or changes how something is
