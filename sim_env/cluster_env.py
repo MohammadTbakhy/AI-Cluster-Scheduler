@@ -17,6 +17,8 @@ tuple (observation, reward, terminated, truncated, info).
 
 from __future__ import annotations
 
+import math
+
 import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
@@ -55,6 +57,7 @@ class ClusterEnv(gym.Env):
         max_episode_steps: int = 1000,
         arrival_rate: float = 0.0,
         max_arrivals: int | None = None,
+        runtime_factors: dict[tuple[int, int], float] | None = None,
         render_mode: str | None = None,
     ) -> None:
         super().__init__()
@@ -86,6 +89,27 @@ class ClusterEnv(gym.Env):
         self.arrival_rate = float(arrival_rate)
         self.max_arrivals = int(max_arrivals) if max_arrivals is not None else 0
         self.render_mode = render_mode
+
+        # Runtime multiplier per (job_type, machine_type); 1.0 = the job's
+        # nominal exec_time. E.g. {(JOB_TYPE_GPU_HEAVY, MACHINE_CPU): 3.0} makes a
+        # GPU-heavy job take 3x longer on a CPU. Actual runtime is rounded up to a
+        # whole number of time steps (at least 1).
+        self.runtime_factors = {
+            (job_type, machine_type): 1.0
+            for job_type in (JOB_TYPE_CPU_HEAVY, JOB_TYPE_GPU_HEAVY)
+            for machine_type in (MACHINE_CPU, MACHINE_GPU)
+        }
+        for key, factor in (runtime_factors or {}).items():
+            if key not in self.runtime_factors:
+                raise ValueError(f"Unknown runtime_factors key {key}.")
+            if factor <= 0:
+                raise ValueError("runtime_factors values must be > 0.")
+            self.runtime_factors[key] = float(factor)
+        if self._runtime(self.max_job_time, max(self.runtime_factors.values())) > self.max_exec_time:
+            raise ValueError(
+                "The slowest possible runtime exceeds max_exec_time; "
+                "increase max_exec_time or lower the factors."
+            )
 
         # First n_cpus machines are CPUs; remaining machines are GPUs.
         self.machine_types = np.array(
@@ -197,9 +221,13 @@ class ClusterEnv(gym.Env):
             job = self.job_queue.pop(job_index)
             allocated_job_type = int(job["job_type"])
             self._machine_busy[machine_index] = 1
-            self._machine_ttc[machine_index] = float(job["exec_time"])
+            run_time = self._runtime(
+                job["exec_time"],
+                self.runtime_factors[(allocated_job_type, int(self.machine_types[machine_index]))],
+            )
+            self._machine_ttc[machine_index] = run_time
             job["start_time"] = self.sim_time
-            job["run_time"] = float(job["exec_time"])
+            job["run_time"] = run_time
             job["machine"] = machine_index
             self._running_jobs[machine_index] = job
             assigned = True
@@ -309,6 +337,11 @@ class ClusterEnv(gym.Env):
         }
         self._all_jobs.append(job)
         return job
+
+    @staticmethod
+    def _runtime(exec_time: float, factor: float) -> float:
+        """Actual runtime in whole time steps (rounded up, at least 1)."""
+        return float(max(1, math.ceil(exec_time * factor - 1e-9)))
 
     def _add_arrivals(self) -> None:
         """Append this step's Poisson arrivals to the queue (if any are left)."""

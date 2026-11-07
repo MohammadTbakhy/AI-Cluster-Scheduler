@@ -2,7 +2,13 @@
 
 import numpy as np
 
-from sim_env.cluster_env import ClusterEnv
+from sim_env.cluster_env import (
+    JOB_TYPE_CPU_HEAVY,
+    JOB_TYPE_GPU_HEAVY,
+    MACHINE_CPU,
+    MACHINE_GPU,
+    ClusterEnv,
+)
 
 
 # ----- Action masking ---------------------------------------------------------
@@ -143,3 +149,57 @@ def test_arrival_parameters_are_validated():
         ClusterEnv(arrival_rate=1.0)  # missing max_arrivals
     with pytest.raises(ValueError):
         ClusterEnv(arrival_rate=-1.0, max_arrivals=3)
+
+
+# ----- Processor-dependent runtimes -------------------------------------------
+
+
+def _run_first_job_on(env, machine_index, job_type):
+    """Reset until the first queued job has ``job_type``, assign it, return its record."""
+    for seed in range(200):
+        obs, _ = env.reset(seed=seed, options={"n_jobs": 1})
+        if obs["job_type"][0] == job_type:
+            env.step(0 * env.n_machines + machine_index)
+            return env.job_records()[0]
+    raise AssertionError("no seed produced the wanted job type")
+
+
+def test_default_runtime_equals_nominal_exec_time():
+    env = ClusterEnv()
+    record = _run_first_job_on(env, 0, JOB_TYPE_GPU_HEAVY)
+    assert record["run_time"] == record["exec_time"]
+
+
+def test_gpu_heavy_job_is_slower_on_cpu_and_faster_on_gpu():
+    factors = {
+        (JOB_TYPE_GPU_HEAVY, MACHINE_CPU): 3.0,
+        (JOB_TYPE_GPU_HEAVY, MACHINE_GPU): 0.5,
+    }
+    env = ClusterEnv(n_cpus=1, n_gpus=1, runtime_factors=factors)
+    on_cpu = _run_first_job_on(env, 0, JOB_TYPE_GPU_HEAVY)
+    assert on_cpu["run_time"] == on_cpu["exec_time"] * 3
+    on_gpu = _run_first_job_on(env, 1, JOB_TYPE_GPU_HEAVY)
+    assert on_gpu["run_time"] == max(1, -(-on_gpu["exec_time"] // 2))  # ceil(exec / 2)
+
+
+def test_machine_stays_busy_for_the_actual_runtime():
+    env = ClusterEnv(
+        n_cpus=1, n_gpus=0, runtime_factors={(JOB_TYPE_CPU_HEAVY, MACHINE_CPU): 2.0}
+    )
+    record = _run_first_job_on(env, 0, JOB_TYPE_CPU_HEAVY)  # already took 1 step
+    steps = 1
+    while env._machine_busy[0]:
+        env.step(env.wait_action)
+        steps += 1
+    assert steps == record["exec_time"] * 2
+
+
+def test_runtime_factor_validation():
+    import pytest
+
+    with pytest.raises(ValueError):
+        ClusterEnv(runtime_factors={(JOB_TYPE_GPU_HEAVY, MACHINE_CPU): 0.0})
+    with pytest.raises(ValueError):
+        ClusterEnv(runtime_factors={(9, MACHINE_CPU): 2.0})
+    with pytest.raises(ValueError):  # 10 * 50 > max_exec_time (100)
+        ClusterEnv(runtime_factors={(JOB_TYPE_GPU_HEAVY, MACHINE_CPU): 50.0})
