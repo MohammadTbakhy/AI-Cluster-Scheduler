@@ -59,3 +59,21 @@ def test_turnaround_and_slowdown_single_machine():
     assert r["avg_turnaround"] == (first + (first + second)) / 2
     assert r["avg_slowdown"] == (1.0 + (first + second) / second) / 2
     assert r["jobs_total"] == r["jobs_completed"] == 2
+
+
+def test_wait_matches_reward_with_online_arrivals():
+    # Even when jobs arrive during the episode, the wait penalty in the reward
+    # must equal the waiting time measured from the per-job records.
+    env = ClusterEnv(arrival_rate=0.8, max_arrivals=12)
+    for policy_cls in (FIFOPolicy, GreedyPolicy):
+        for seed in range(5):
+            r = run_episode(env, policy_cls(env), seed)
+            assert r["terminated"]
+            assert r["jobs_total"] == r["jobs_completed"] == env.n_initial_jobs + 12
+            wait_part = (
+                r["total_reward"]
+                - COMPLETION_REWARD * r["jobs_completed"]
+                - MISALLOCATION_PENALTY * r["misallocations"]
+            )
+            total_wait = r["avg_wait"] * r["jobs_total"]
+            assert abs(wait_part - WAIT_PENALTY * total_wait) < 1e-6

@@ -87,3 +87,59 @@ def test_reset_clears_records():
     env.reset(seed=0)
     assert len(env.job_records()) == env.n_initial_jobs
     assert env.completed_jobs == []
+
+
+# ----- Online job arrivals ----------------------------------------------------
+
+
+def test_default_has_no_arrivals():
+    env = ClusterEnv()
+    env.reset(seed=0)
+    for _ in range(30):
+        env.step(env.wait_action)
+    assert len(env.job_records()) == env.n_initial_jobs
+
+
+def test_arrivals_are_capped_and_stamped_with_arrival_time():
+    env = ClusterEnv(n_cpus=1, n_gpus=0, arrival_rate=2.0, max_arrivals=5)
+    env.reset(seed=1, options={"n_jobs": 1})
+    for _ in range(20):
+        env.step(env.wait_action)
+    records = env.job_records()
+    assert len(records) == 1 + 5  # initial job + exactly max_arrivals
+    assert all(r["arrival_time"] >= 1 for r in records[1:])
+    assert [r["id"] for r in records] == list(range(6))
+
+
+def test_arrivals_are_reproducible_with_the_same_seed():
+    def arrivals(seed):
+        env = ClusterEnv(arrival_rate=1.0, max_arrivals=8)
+        env.reset(seed=seed)
+        for _ in range(15):
+            env.step(env.wait_action)
+        return [(r["arrival_time"], r["exec_time"], r["job_type"]) for r in env.job_records()]
+
+    assert arrivals(7) == arrivals(7)
+
+
+def test_episode_does_not_end_while_arrivals_are_pending():
+    # Tiny rate: the queue empties long before all arrivals have come.
+    env = ClusterEnv(n_cpus=1, n_gpus=0, arrival_rate=0.05, max_arrivals=3)
+    env.reset(seed=0, options={"n_jobs": 1})
+    terminated = truncated = False
+    while not (terminated or truncated):
+        # Assign the first job whenever possible, otherwise wait.
+        action = 0 if env.action_masks()[0] else env.wait_action
+        _, _, terminated, truncated, _ = env.step(action)
+    assert terminated and not truncated
+    assert len(env.job_records()) == 4
+    assert env.jobs_completed == 4
+
+
+def test_arrival_parameters_are_validated():
+    import pytest
+
+    with pytest.raises(ValueError):
+        ClusterEnv(arrival_rate=1.0)  # missing max_arrivals
+    with pytest.raises(ValueError):
+        ClusterEnv(arrival_rate=-1.0, max_arrivals=3)

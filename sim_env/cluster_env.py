@@ -53,6 +53,8 @@ class ClusterEnv(gym.Env):
         max_exec_time: float = 100.0,
         max_wait_time: float = 1000.0,
         max_episode_steps: int = 1000,
+        arrival_rate: float = 0.0,
+        max_arrivals: int | None = None,
         render_mode: str | None = None,
     ) -> None:
         super().__init__()
@@ -62,6 +64,13 @@ class ClusterEnv(gym.Env):
             raise ValueError("n_initial_jobs must be at least 1.")
         if min_job_time < 1 or max_job_time < min_job_time:
             raise ValueError("Job times must satisfy 1 <= min_job_time <= max_job_time.")
+        if arrival_rate < 0:
+            raise ValueError("arrival_rate must be >= 0.")
+        if arrival_rate > 0 and (max_arrivals is None or max_arrivals < 1):
+            raise ValueError(
+                "max_arrivals (>= 1) is required when arrival_rate > 0, "
+                "otherwise the episode could never terminate."
+            )
 
         self.n_cpus = n_cpus
         self.n_gpus = n_gpus
@@ -72,6 +81,10 @@ class ClusterEnv(gym.Env):
         self.max_exec_time = float(max_exec_time)
         self.max_wait_time = float(max_wait_time)
         self.max_episode_steps = int(max_episode_steps)
+        # Online arrivals: each step, Poisson(arrival_rate) new jobs join the
+        # queue, up to max_arrivals new jobs per episode. 0.0 = fixed queue.
+        self.arrival_rate = float(arrival_rate)
+        self.max_arrivals = int(max_arrivals) if max_arrivals is not None else 0
         self.render_mode = render_mode
 
         # First n_cpus machines are CPUs; remaining machines are GPUs.
@@ -221,7 +234,15 @@ class ClusterEnv(gym.Env):
         if misallocated:
             reward += MISALLOCATION_PENALTY
 
-        terminated = len(self.job_queue) == 0 and not bool(np.any(self._machine_busy))
+        # New jobs join at the end of the step: they were not waiting during it
+        # (no penalty yet) and become visible in the next observation.
+        self._add_arrivals()
+
+        terminated = (
+            len(self.job_queue) == 0
+            and self._arrivals_left == 0
+            and not bool(np.any(self._machine_busy))
+        )
         truncated = self.episode_steps >= self.max_episode_steps and not terminated
 
         self._sync_obs_from_state()
@@ -256,6 +277,7 @@ class ClusterEnv(gym.Env):
         self.episode_steps = 0
         self.jobs_completed = 0
         self.job_queue: list[dict] = []
+        self._arrivals_left = self.max_arrivals if self.arrival_rate > 0 else 0
         # Per-job records: every job ever created, the finished ones, and the
         # jobs currently running (machine index -> job).
         self._all_jobs: list[dict] = []
@@ -287,6 +309,15 @@ class ClusterEnv(gym.Env):
         }
         self._all_jobs.append(job)
         return job
+
+    def _add_arrivals(self) -> None:
+        """Append this step's Poisson arrivals to the queue (if any are left)."""
+        if self._arrivals_left <= 0:
+            return
+        n_new = min(int(self.np_random.poisson(self.arrival_rate)), self._arrivals_left)
+        for _ in range(n_new):
+            self.job_queue.append(self._sample_job())
+        self._arrivals_left -= n_new
 
     def job_records(self) -> list[dict]:
         """Copies of the records of every job created so far, ordered by job id.
