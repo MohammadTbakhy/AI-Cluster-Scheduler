@@ -71,6 +71,9 @@ class ClusterEnv(gym.Env):
         max_arrivals: int | None = None,
         runtime_factors: dict[tuple[int, int], float] | None = None,
         wasted_gpu_penalty: float = 0.0,
+        wait_penalty: float = WAIT_PENALTY,
+        completion_reward: float = COMPLETION_REWARD,
+        misallocation_penalty: float = MISALLOCATION_PENALTY,
         job_source: JobSource | None = None,
         gpu_heavy_prob: float = 0.5,
         runtime_distribution: str = "uniform",
@@ -105,6 +108,13 @@ class ClusterEnv(gym.Env):
         self.max_episode_steps = int(max_episode_steps)
         self.render_mode = render_mode
 
+        # Reward weights. The defaults are the module constants (the project's MDP
+        # design); other values are only for reward-shaping experiments.
+        if wait_penalty > 0 or misallocation_penalty > 0:
+            raise ValueError("wait_penalty and misallocation_penalty must be <= 0.")
+        self.wait_penalty = float(wait_penalty)
+        self.completion_reward = float(completion_reward)
+        self.misallocation_penalty = float(misallocation_penalty)
         # Extra reward (<= 0) when a CPU-heavy job occupies a GPU, i.e. the
         # opposite direction of MISALLOCATION_PENALTY. 0.0 = not penalized.
         if wasted_gpu_penalty > 0:
@@ -292,10 +302,10 @@ class ClusterEnv(gym.Env):
         for job in self.job_queue:
             job["wait_time"] = min(job["wait_time"] + 1.0, self.max_wait_time)
 
-        reward = WAIT_PENALTY * len(self.job_queue)
-        reward += COMPLETION_REWARD * finished
+        reward = self.wait_penalty * len(self.job_queue)
+        reward += self.completion_reward * finished
         if misallocated:
-            reward += MISALLOCATION_PENALTY
+            reward += self.misallocation_penalty
         if wasted_gpu:
             reward += self.wasted_gpu_penalty
 

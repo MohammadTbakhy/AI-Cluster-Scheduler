@@ -118,6 +118,8 @@ R_t = (-1)\times N_{\text{waiting}} \;+\; (+10)\times N_{\text{finished}} \;+\; 
 | Completion reward | \(+10\) per job that finishes this step | Encourage finishing work |
 | Misallocation penalty | \(-5\) if a GPU-heavy job is placed on a CPU | Respect heterogeneity |
 
+The three weights are constructor arguments whose defaults are the values above, so the project's MDP design is unchanged; other values are only for reward-shaping experiments.
+
 A good policy fills idle machines, keeps the queue short, and avoids putting GPU-heavy work on CPUs.
 
 ### 2.4 Time transition (simulator dynamics)
@@ -175,6 +177,9 @@ Default constructor arguments:
 | `max_arrivals` | `None` | Cap on new jobs per episode; required when `arrival_rate > 0` |
 | `runtime_factors` | `None` | `{(job_type, machine_type): factor}` runtime multipliers. Default 1.0 everywhere |
 | `wasted_gpu_penalty` | 0.0 | Reward (<= 0) when a CPU-heavy job is placed on a GPU. 0 = off |
+| `wait_penalty` | -1.0 | Reward per job waiting in the queue each step (must be <= 0). Default = `WAIT_PENALTY` |
+| `completion_reward` | 10.0 | Reward per job finished this step. Default = `COMPLETION_REWARD` |
+| `misallocation_penalty` | -5.0 | Reward when a GPU-heavy job is placed on a CPU (must be <= 0). Default = `MISALLOCATION_PENALTY` |
 | `job_source` | `None` | A `JobSource` to take jobs from. `None` builds a `SyntheticJobSource` from `n_initial_jobs`, `min_job_time`, `max_job_time`, `arrival_rate`, `max_arrivals` (these five are ignored when a source is given) |
 | `gpu_heavy_prob` | 0.5 | Probability that a random job is GPU-heavy (synthetic jobs only) |
 | `runtime_distribution` | `"uniform"` | `"uniform"` or `"lognormal"` (many short jobs, a few long ones; clipped to `[min_job_time, max_job_time]`) |

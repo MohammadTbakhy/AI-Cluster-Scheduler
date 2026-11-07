@@ -291,3 +291,49 @@ def test_internal_remaining_time_is_not_clipped_by_observation_bounds():
     obs, *_ = env.step(0)
     assert obs["machine_time_to_completion"][0] == 9.0
     assert env._machine_ttc[0] == 9.0
+
+
+# ----- Configurable reward weights ---------------------------------------------
+
+
+def test_default_reward_weights_are_the_module_constants():
+    from sim_env.cluster_env import COMPLETION_REWARD, MISALLOCATION_PENALTY, WAIT_PENALTY
+
+    env = ClusterEnv()
+    assert env.wait_penalty == WAIT_PENALTY == -1.0
+    assert env.completion_reward == COMPLETION_REWARD == 10.0
+    assert env.misallocation_penalty == MISALLOCATION_PENALTY == -5.0
+
+
+def _total_reward_of_a_fixed_plan(**kwargs):
+    # One CPU, GPU-heavy-or-not jobs: always assign job 0 to machine 0 when free.
+    env = ClusterEnv(n_cpus=1, n_gpus=0, **kwargs)
+    env.reset(seed=0, options={"n_jobs": 3})
+    total, terminated, truncated = 0.0, False, False
+    while not (terminated or truncated):
+        _, reward, terminated, truncated, _ = env.step(0 if env.action_masks()[0] else env.wait_action)
+        total += reward
+    return total, env
+
+
+def test_reward_weights_scale_the_matching_reward_terms():
+    base, env = _total_reward_of_a_fixed_plan()
+    records = env.job_records()
+    total_wait = sum(r["start_time"] - r["arrival_time"] for r in records)
+    n_mis = sum(r["job_type"] == JOB_TYPE_GPU_HEAVY for r in records)  # only CPU here
+    assert base == -1.0 * total_wait + 10.0 * 3 - 5.0 * n_mis
+
+    shaped, _ = _total_reward_of_a_fixed_plan(
+        wait_penalty=-2.0, completion_reward=1.0, misallocation_penalty=-7.0
+    )
+    assert shaped == -2.0 * total_wait + 1.0 * 3 - 7.0 * n_mis
+
+
+def test_reward_weight_signs_are_validated():
+    import pytest
+
+    with pytest.raises(ValueError):
+        ClusterEnv(wait_penalty=1.0)
+    with pytest.raises(ValueError):
+        ClusterEnv(misallocation_penalty=3.0)
+    ClusterEnv(completion_reward=0.0)  # zero or negative completion reward is allowed
