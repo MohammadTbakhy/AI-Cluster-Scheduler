@@ -175,6 +175,9 @@ Default constructor arguments:
 | `runtime_factors` | `None` | `{(job_type, machine_type): factor}` runtime multipliers. Default 1.0 everywhere |
 | `wasted_gpu_penalty` | 0.0 | Reward (<= 0) when a CPU-heavy job is placed on a GPU. 0 = off |
 | `job_source` | `None` | A `JobSource` to take jobs from. `None` builds a `SyntheticJobSource` from `n_initial_jobs`, `min_job_time`, `max_job_time`, `arrival_rate`, `max_arrivals` (these five are ignored when a source is given) |
+| `gpu_heavy_prob` | 0.5 | Probability that a random job is GPU-heavy (synthetic jobs only) |
+| `runtime_distribution` | `"uniform"` | `"uniform"` or `"lognormal"` (many short jobs, a few long ones; clipped to `[min_job_time, max_job_time]`) |
+| `runtime_sigma` | 0.8 | Spread of the lognormal distribution (larger = heavier tail) |
 | `render_mode` | `None` | If `"human"`, `render()` prints the state |
 
 Machine order is fixed: all CPUs first, then all GPUs, stored in `machine_types`.

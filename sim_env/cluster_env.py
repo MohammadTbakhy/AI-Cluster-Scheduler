@@ -72,6 +72,9 @@ class ClusterEnv(gym.Env):
         runtime_factors: dict[tuple[int, int], float] | None = None,
         wasted_gpu_penalty: float = 0.0,
         job_source: JobSource | None = None,
+        gpu_heavy_prob: float = 0.5,
+        runtime_distribution: str = "uniform",
+        runtime_sigma: float = 0.8,
         render_mode: str | None = None,
     ) -> None:
         super().__init__()
@@ -82,14 +85,18 @@ class ClusterEnv(gym.Env):
         self.n_machines = n_cpus + n_gpus
         # Where jobs come from. By default: random jobs built from the
         # n_initial_jobs / min_job_time / max_job_time / arrival_rate /
-        # max_arrivals arguments; pass ``job_source`` (e.g. a TraceJobSource) to
-        # replay other jobs, in which case those five arguments are ignored.
+        # max_arrivals / gpu_heavy_prob / runtime_distribution / runtime_sigma
+        # arguments; pass ``job_source`` (e.g. a TraceJobSource) to replay other
+        # jobs, in which case those arguments are ignored.
         self.job_source = job_source or SyntheticJobSource(
             n_initial_jobs=n_initial_jobs,
             min_job_time=min_job_time,
             max_job_time=max_job_time,
             arrival_rate=arrival_rate,
             max_arrivals=max_arrivals,
+            gpu_heavy_prob=gpu_heavy_prob,
+            runtime_distribution=runtime_distribution,
+            runtime_sigma=runtime_sigma,
         )
         self.n_initial_jobs = self.job_source.default_n_jobs
         self.max_exec_time = float(max_exec_time)

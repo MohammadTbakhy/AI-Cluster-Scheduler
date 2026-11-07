@@ -130,3 +130,59 @@ def test_trace_with_long_jobs_requires_a_large_enough_max_exec_time():
     env = ClusterEnv(job_source=TraceJobSource(trace), max_exec_time=500)
     obs, _ = env.reset(seed=0)
     assert env.observation_space.contains(obs)
+
+
+# ----- Configurable workload --------------------------------------------------
+
+
+def sample_jobs(n=2000, **kwargs):
+    env = ClusterEnv(n_initial_jobs=n, max_exec_time=100, **kwargs)
+    env.reset(seed=0)
+    return env.job_records()
+
+
+def test_gpu_heavy_prob_controls_the_job_mix():
+    for prob in (0.0, 0.2, 0.9, 1.0):
+        jobs = sample_jobs(gpu_heavy_prob=prob)
+        share = sum(j["job_type"] == JOB_TYPE_GPU_HEAVY for j in jobs) / len(jobs)
+        assert abs(share - prob) < 0.04
+
+
+def test_default_job_mix_is_still_a_fair_coin():
+    jobs = sample_jobs()
+    share = sum(j["job_type"] == JOB_TYPE_GPU_HEAVY for j in jobs) / len(jobs)
+    assert abs(share - 0.5) < 0.04
+
+
+def test_lognormal_runtimes_stay_in_range_and_are_skewed_to_short_jobs():
+    jobs = sample_jobs(min_job_time=1, max_job_time=50, runtime_distribution="lognormal")
+    times = [j["exec_time"] for j in jobs]
+    assert min(times) >= 1 and max(times) <= 50
+    assert all(t == int(t) for t in times)
+    median = sorted(times)[len(times) // 2]
+    assert median < 10  # uniform on 1..50 would give about 25
+    assert max(times) > 20  # but long jobs still exist (heavy tail)
+
+
+def test_uniform_runtimes_cover_the_whole_range():
+    times = {j["exec_time"] for j in sample_jobs(min_job_time=2, max_job_time=6)}
+    assert times == {2.0, 3.0, 4.0, 5.0, 6.0}
+
+
+def test_workload_parameters_are_validated():
+    with pytest.raises(ValueError):
+        ClusterEnv(gpu_heavy_prob=1.5)
+    with pytest.raises(ValueError):
+        ClusterEnv(runtime_distribution="pareto")
+    with pytest.raises(ValueError):
+        ClusterEnv(runtime_distribution="lognormal", runtime_sigma=0.0)
+
+
+def test_workload_is_reproducible_with_the_same_seed():
+    def jobs(seed):
+        env = ClusterEnv(gpu_heavy_prob=0.3, runtime_distribution="lognormal", max_job_time=40)
+        env.reset(seed=seed)
+        return [(j["exec_time"], j["job_type"]) for j in env.job_records()]
+
+    assert jobs(5) == jobs(5)
+    assert jobs(5) != jobs(6)

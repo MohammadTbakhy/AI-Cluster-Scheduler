@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
+import math
+
 import numpy as np
 
 from sim_env.constants import JOB_TYPE_CPU_HEAVY, JOB_TYPE_GPU_HEAVY
@@ -57,7 +59,17 @@ class SyntheticJobSource(JobSource):
     jobs, up to ``max_arrivals`` new jobs per episode. The random draws happen in
     exactly the order the env used before job sources existed, so a given seed
     produces the same jobs as before.
+
+    Workload shape (defaults reproduce the original behavior):
+    - ``gpu_heavy_prob``: probability that a job is GPU-heavy (default 0.5).
+    - ``runtime_distribution``: ``"uniform"`` (every integer in
+      [min_job_time, max_job_time] equally likely) or ``"lognormal"``: many
+      short jobs and a few long ones, like real clusters. The lognormal median is
+      the geometric middle sqrt(min * max), ``runtime_sigma`` controls the spread,
+      and values are rounded and clipped to [min_job_time, max_job_time].
     """
+
+    RUNTIME_DISTRIBUTIONS = ("uniform", "lognormal")
 
     def __init__(
         self,
@@ -66,6 +78,9 @@ class SyntheticJobSource(JobSource):
         max_job_time: int = 10,
         arrival_rate: float = 0.0,
         max_arrivals: int | None = None,
+        gpu_heavy_prob: float = 0.5,
+        runtime_distribution: str = "uniform",
+        runtime_sigma: float = 0.8,
     ) -> None:
         if n_initial_jobs < 1:
             raise ValueError("n_initial_jobs must be at least 1.")
@@ -78,6 +93,15 @@ class SyntheticJobSource(JobSource):
                 "max_arrivals (>= 1) is required when arrival_rate > 0, "
                 "otherwise the episode could never terminate."
             )
+        if not 0.0 <= gpu_heavy_prob <= 1.0:
+            raise ValueError("gpu_heavy_prob must be between 0 and 1.")
+        if runtime_distribution not in self.RUNTIME_DISTRIBUTIONS:
+            raise ValueError(f"runtime_distribution must be one of {self.RUNTIME_DISTRIBUTIONS}.")
+        if runtime_sigma <= 0:
+            raise ValueError("runtime_sigma must be > 0.")
+        self.gpu_heavy_prob = float(gpu_heavy_prob)
+        self.runtime_distribution = runtime_distribution
+        self.runtime_sigma = float(runtime_sigma)
         self.default_n_jobs = int(n_initial_jobs)
         self.min_job_time = int(min_job_time)
         self.max_job_time = int(max_job_time)
@@ -90,9 +114,24 @@ class SyntheticJobSource(JobSource):
     def reset(self) -> None:
         self._arrivals_left = self.max_arrivals if self.arrival_rate > 0 else 0
 
+    def _sample_job_type(self, rng: np.random.Generator) -> int:
+        if self.gpu_heavy_prob == 0.5:
+            # A fair coin: keep the original draw so old seeds give the same jobs.
+            return int(rng.integers(JOB_TYPE_CPU_HEAVY, JOB_TYPE_GPU_HEAVY + 1))
+        is_gpu_heavy = rng.random() < self.gpu_heavy_prob
+        return JOB_TYPE_GPU_HEAVY if is_gpu_heavy else JOB_TYPE_CPU_HEAVY
+
+    def _sample_exec_time(self, rng: np.random.Generator) -> float:
+        if self.runtime_distribution == "uniform":
+            return float(rng.integers(self.min_job_time, self.max_job_time + 1))
+        median = math.sqrt(self.min_job_time * self.max_job_time)
+        raw = rng.lognormal(mean=math.log(median), sigma=self.runtime_sigma)
+        return float(min(max(round(raw), self.min_job_time), self.max_job_time))
+
     def _sample_job(self, rng: np.random.Generator) -> dict:
-        job_type = int(rng.integers(JOB_TYPE_CPU_HEAVY, JOB_TYPE_GPU_HEAVY + 1))
-        exec_time = float(rng.integers(self.min_job_time, self.max_job_time + 1))
+        # Type first, then runtime: this order is part of the reproducibility contract.
+        job_type = self._sample_job_type(rng)
+        exec_time = self._sample_exec_time(rng)
         return {"exec_time": exec_time, "job_type": job_type}
 
     def initial_jobs(self, rng: np.random.Generator, n_jobs: int | None) -> list[dict]:
