@@ -36,6 +36,7 @@ and structure. If this file disagrees with it, follow `README.md` and point out 
 | `notebooks/` | Jupyter notebooks for analysis and prototyping | Empty (`.gitkeep` only) |
 | `utils/` | Helpers, data parsers, evaluation metrics | `evaluation.py` (`run_episode` -> metrics dict) |
 | `tests/` | `pytest` tests | Policies and metrics |
+| `dashboard/` | Web dashboard & visualization | `app.py`, `simulator.py`, `components.py` |
 | `run_baselines.py` | Benchmark runner for the baselines | |
 | `requirements.txt` | Python dependencies (`gymnasium`, `numpy`, `pytest`, unpinned) | |
 | `README.md` | Project-level overview | |
@@ -76,6 +77,7 @@ pip install -r requirements.txt   # install dependencies
 python sim_env/cluster_env.py     # smoke test: one episode with random actions
 python run_baselines.py           # benchmark baselines (--seeds, --per-seed, --verbose)
 python -m pytest                  # run tests (config in pytest.ini)
+streamlit run dashboard/app.py    # launch web dashboard (or python run_dashboard.py)
 ```
 
 - Policies get static config (`n_machines`, `machine_types`, `wait_action`) from the env
