@@ -10,17 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from sim_env.cluster_env import (
-    JOB_TYPE_CPU_HEAVY,
-    JOB_TYPE_GPU_HEAVY,
-    MACHINE_CPU,
-    MACHINE_GPU,
-)
-
 from agents.base_policy import BasePolicy
-
-# The machine type that each job type should run on.
-PREFERRED_MACHINE = {JOB_TYPE_CPU_HEAVY: MACHINE_CPU, JOB_TYPE_GPU_HEAVY: MACHINE_GPU}
 
 
 class FIFOPolicy(BasePolicy):
@@ -73,21 +63,6 @@ class GreedyPolicy(BasePolicy):
 
     name = "Greedy"
 
-    def __init__(self, env, verbose: bool = False) -> None:
-        super().__init__(env, verbose)
-        present = set(int(t) for t in self.machine_types)
-        # Job types whose preferred machine type does not exist in this cluster.
-        self.unplaceable_types = {
-            job_type
-            for job_type, machine_type in PREFERRED_MACHINE.items()
-            if machine_type not in present
-        }
-
-    def _compatible(self, job_type: int, machine_index: int) -> bool:
-        if job_type in self.unplaceable_types:
-            return True
-        return int(self.machine_types[machine_index]) == PREFERRED_MACHINE[job_type]
-
     def _choose(self, obs: dict) -> int:
         jobs = self._visible_jobs(obs)
         machines = self._free_machines(obs)
@@ -133,20 +108,6 @@ class EASYBackfillPolicy(BasePolicy):
     """
 
     name = "EASY"
-
-    def __init__(self, env, verbose: bool = False) -> None:
-        super().__init__(env, verbose)
-        present = set(int(t) for t in self.machine_types)
-        self.unplaceable_types = {
-            job_type
-            for job_type, machine_type in PREFERRED_MACHINE.items()
-            if machine_type not in present
-        }
-
-    def _compatible(self, job_type: int, machine_index: int) -> bool:
-        if job_type in self.unplaceable_types:
-            return True
-        return int(self.machine_types[machine_index]) == PREFERRED_MACHINE[job_type]
 
     def _choose(self, obs: dict) -> int:
         jobs = self._visible_jobs(obs)

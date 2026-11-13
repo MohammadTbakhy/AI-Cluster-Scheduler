@@ -22,9 +22,13 @@ from sim_env.cluster_env import (
     JOB_TYPE_EMPTY,
     JOB_TYPE_GPU_HEAVY,
     MACHINE_CPU,
+    MACHINE_GPU,
 )
 
 JOB_TYPE_NAMES = {JOB_TYPE_CPU_HEAVY: "CPU-heavy", JOB_TYPE_GPU_HEAVY: "GPU-heavy"}
+
+# The machine type that each job type should run on.
+PREFERRED_MACHINE = {JOB_TYPE_CPU_HEAVY: MACHINE_CPU, JOB_TYPE_GPU_HEAVY: MACHINE_GPU}
 
 
 class BasePolicy(ABC):
@@ -38,6 +42,15 @@ class BasePolicy(ABC):
         self.machine_types = np.array(env.machine_types, copy=True)
         self.wait_action = int(env.wait_action)
         self.verbose = verbose
+        # Job types whose preferred machine type does not exist in this cluster
+        # (e.g. GPU-heavy jobs on a CPU-only cluster). Type-aware policies let
+        # such jobs use any machine, otherwise they would wait forever.
+        present = set(int(t) for t in self.machine_types)
+        self.unplaceable_types = {
+            job_type
+            for job_type, machine_type in PREFERRED_MACHINE.items()
+            if machine_type not in present
+        }
         # Local decision counter, used only to label the trace output.
         self.decision_step = 0
 
@@ -70,6 +83,16 @@ class BasePolicy(ABC):
     def _visible_jobs(obs: dict) -> list[int]:
         """Indices of non-empty queue slots, in queue order (oldest first)."""
         return [int(j) for j in np.flatnonzero(obs["job_type"] != JOB_TYPE_EMPTY)]
+
+    def _compatible(self, job_type: int, machine_index: int) -> bool:
+        """True if ``machine_index`` has the job's preferred machine type.
+
+        A job type in ``unplaceable_types`` is compatible with every machine.
+        Type-blind policies (FIFO, SJF) simply do not call this.
+        """
+        if job_type in self.unplaceable_types:
+            return True
+        return int(self.machine_types[machine_index]) == PREFERRED_MACHINE[job_type]
 
     def _machine_name(self, machine_index: int) -> str:
         kind = "CPU" if self.machine_types[machine_index] == MACHINE_CPU else "GPU"

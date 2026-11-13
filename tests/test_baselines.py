@@ -207,3 +207,28 @@ def test_reset_options_n_jobs_validation(env):
         env.reset(options={"n_jobs": 0})
     with pytest.raises(ValueError, match="n_jobs in options must be at least 1"):
         env.reset(options={"n_jobs": -3})
+
+
+# ----- Shared compatibility helper (BasePolicy) -----------------------------
+
+
+def test_compatibility_helper_lives_in_base_policy():
+    from agents.base_policy import BasePolicy
+
+    assert "_compatible" not in GreedyPolicy.__dict__
+    assert "_compatible" not in EASYBackfillPolicy.__dict__
+    assert GreedyPolicy._compatible is BasePolicy._compatible
+
+
+def test_compatible_matches_preferred_machine_type(env):
+    policy = GreedyPolicy(env)  # machines 0-3 CPUs, 4-5 GPUs
+    assert policy.unplaceable_types == set()
+    assert policy._compatible(C, 0) and not policy._compatible(C, 4)
+    assert policy._compatible(G, 5) and not policy._compatible(G, 3)
+
+
+def test_job_type_without_its_machine_type_is_compatible_with_any_machine():
+    env = ClusterEnv(n_cpus=2, n_gpus=0)
+    policy = EASYBackfillPolicy(env)
+    assert policy.unplaceable_types == {G}
+    assert policy._compatible(G, 0) and policy._compatible(G, 1)
