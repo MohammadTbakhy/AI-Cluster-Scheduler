@@ -296,9 +296,38 @@ def test_smart_greedy_finishes_on_cpu_only_and_gpu_only_clusters():
         assert result["terminated"] and result["invalid_actions"] == 0
 
 
+def test_smart_greedy_counts_the_gpu_queue_ahead_of_a_job(slow_env):
+    # Both GPUs free in 2 steps; GPU-heavy jobs of exec 3 (on a CPU: +9).
+    # GPU finish estimates in order: 2+3=5, 2+3=5, 5+3=8, 5+3=8, 8+3=11, so
+    # only a 5th job would finish sooner on the CPU (+9 < +11).
+    obs = make_obs([0, 0, 0, 0, 1, 1], [(G, 3)] * 4, ttc=[0, 0, 0, 0, 2, 2])
+    policy = SmartGreedyPolicy(slow_env)
+    assert policy._gpu_finish_estimates(obs, [0, 1, 2, 3]) == [5.0, 5.0, 8.0, 8.0]
+    obs5 = make_obs([0, 0, 0, 0, 1, 1], [(G, 3)] * 5, ttc=[0, 0, 0, 0, 2, 2])
+    assert policy._gpu_finish_estimates(obs5, [0, 1, 2, 3, 4]) == [5.0, 5.0, 8.0, 8.0, 11.0]
+    assert slow_env.decode_action(policy.select_action(obs5)) == (4, 0)
+    # With only four jobs nobody waits past +8 < +9, so it waits.
+    assert policy.select_action(obs) == slow_env.wait_action
+
+
+def _estimated_gpu_finish(obs, job, gpu_factor=1.0):
+    """Independent re-implementation of SmartGreedy's GPU finish estimate."""
+    gpu_jobs = sorted(
+        (j for j in range(MAX_QUEUE_OBSERVE) if obs["job_type"][j] == G),
+        key=lambda j: obs["job_exec_time"][j],
+    )
+    free = sorted(float(t) for t in obs["machine_time_to_completion"][4:])
+    for j in gpu_jobs:
+        finish = free.pop(0) + max(1, np.ceil(obs["job_exec_time"][j] * gpu_factor))
+        if j == job:
+            return finish
+        free = sorted(free + [finish])
+    raise AssertionError("job is not GPU-heavy")
+
+
 def test_smart_greedy_misallocates_only_when_it_finishes_the_job_sooner(slow_env):
     # Over whole episodes, every GPU-heavy job SmartGreedy put on a CPU must
-    # have finished earlier than if it had waited for the first free GPU.
+    # have an estimated finish on the CPU earlier than its GPU estimate.
     policy = SmartGreedyPolicy(slow_env)
     checked = 0
     for seed in SEEDS:
@@ -309,10 +338,18 @@ def test_smart_greedy_misallocates_only_when_it_finishes_the_job_sooner(slow_env
             action = policy.select_action(obs)
             job, machine = slow_env.decode_action(action)
             if job is not None and obs["job_type"][job] == G and machine < 4:
-                exec_time = float(obs["job_exec_time"][job])
-                gpu_wait = min(obs["machine_time_to_completion"][4:])
-                assert np.ceil(exec_time * 3.0) < gpu_wait + exec_time
+                cpu_finish = np.ceil(float(obs["job_exec_time"][job]) * 3.0)
+                assert cpu_finish < _estimated_gpu_finish(obs, job)
                 checked += 1
             obs, _, terminated, truncated, _ = slow_env.step(action)
         assert terminated
     assert checked > 0  # the fallback was actually exercised
+
+
+def test_smart_greedy_beats_greedy_when_gpus_are_the_bottleneck():
+    # 80% GPU-heavy jobs, 2 GPUs, 3x CPU slowdown: moving some jobs to idle
+    # CPUs must lower the average waiting time over the same seeds.
+    env = ClusterEnv(n_initial_jobs=20, gpu_heavy_prob=0.8, runtime_factors={(G, MACHINE_CPU): 3.0})
+    greedy = [run_episode(env, GreedyPolicy(env), seed)["avg_wait"] for seed in SEEDS]
+    smart = [run_episode(env, SmartGreedyPolicy(env), seed)["avg_wait"] for seed in SEEDS]
+    assert sum(smart) < sum(greedy)

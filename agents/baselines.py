@@ -100,25 +100,27 @@ class SmartGreedyPolicy(GreedyPolicy):
     Rules, applied at every step:
     1. Exactly like ``GreedyPolicy``: if some visible job has an idle machine of
        its preferred type, run the shortest such job there.
-    2. Otherwise (fallback), all GPUs are busy. For every visible GPU-heavy job,
-       shortest first, compare two finish times measured from now:
-       - run now on an idle CPU:  ``cpu_runtime = ceil(exec * cpu_factor)``
-       - wait for the first GPU:  ``min_gpu_ttc + gpu_runtime``
-         where ``gpu_runtime = ceil(exec * gpu_factor)``
-       Put the job on the lowest-index idle CPU if the CPU finishes it strictly
-       sooner, i.e. if the wait for a GPU is longer than the extra time the
-       slowdown costs (``min_gpu_ttc > cpu_runtime - gpu_runtime``).
-    3. If no job passes the test, WAIT.
+    2. Otherwise (fallback) all GPUs are busy. Estimate when each visible
+       GPU-heavy job would finish if it waited for a GPU: hand the GPUs out to
+       the visible GPU-heavy jobs in Greedy's order (shortest first), each job
+       taking the GPU that frees up first. So a job waits not only for the
+       running jobs (``machine_time_to_completion``) but also for the shorter
+       GPU-heavy jobs ahead of it. For the shortest job this estimate is simply
+       ``min_gpu_ttc + gpu_runtime``.
+    3. Scan the GPU-heavy jobs in that same order and put the first one whose
+       CPU finish time ``cpu_runtime = ceil(exec * cpu_factor)`` is strictly
+       sooner than its estimated GPU finish time on the lowest-index idle CPU.
+    4. If no job passes the test, WAIT.
 
     ``cpu_factor`` / ``gpu_factor`` are the env's ``runtime_factors`` for a
     GPU-heavy job on a CPU / GPU (static cluster configuration, read once).
     With the default factor 1.0 there is no slowdown, so a GPU-heavy job takes
     any idle CPU whenever all GPUs are busy; with factor 3.0 (scenarios
-    ``slow_misallocation`` and ``realistic``) only short jobs facing a long
-    GPU wait do. The policy optimizes finish time, not reward, so it ignores
-    the misallocation penalty. ``min_gpu_ttc`` ignores other GPU-heavy jobs
-    that may queue for the same GPU, so the estimated wait is optimistic and
-    the rule errs on the side of waiting for the GPU.
+    ``slow_misallocation`` and ``realistic``) a job moves to a CPU only when the
+    GPU queue in front of it is long. The policy optimizes finish time, not
+    reward, so it ignores the misallocation penalty. Jobs beyond the 10 visible
+    slots are not seen, so the estimated GPU wait can only be too short, which
+    errs on the side of waiting for the GPU.
     """
 
     name = "SmartGreedy"
@@ -136,6 +138,21 @@ class SmartGreedyPolicy(GreedyPolicy):
         """Same rounding as the simulator: ceil(exec * factor), at least 1 step."""
         return max(1, math.ceil(exec_time * factor - 1e-9))
 
+    def _gpu_finish_estimates(self, obs: dict, gpu_jobs: list[int]) -> list[float]:
+        """Estimated GPU finish time of each job in ``gpu_jobs`` (already in order).
+
+        Every job, in turn, takes the GPU that becomes free first and keeps it
+        busy for its GPU runtime.
+        """
+        gpu_free = [float(obs["machine_time_to_completion"][g]) for g in self.gpu_indices]
+        estimates = []
+        for job in gpu_jobs:
+            first = min(range(len(gpu_free)), key=lambda i: gpu_free[i])
+            finish = gpu_free[first] + self._runtime(float(obs["job_exec_time"][job]), self.gpu_factor)
+            gpu_free[first] = finish
+            estimates.append(finish)
+        return estimates
+
     def _choose(self, obs: dict) -> int:
         jobs = self._visible_jobs(obs)
         machines = self._free_machines(obs)
@@ -149,24 +166,23 @@ class SmartGreedyPolicy(GreedyPolicy):
         if pair is not None:
             return self._assign(obs, *pair)
 
-        # Rule 2: fallback of a GPU-heavy job onto an idle CPU.
+        # Rules 2-3: fallback of a GPU-heavy job onto an idle CPU.
         idle_cpus = [m for m in machines if self.machine_types[m] == MACHINE_CPU]
-        gpu_jobs = [j for j in jobs if int(obs["job_type"][j]) == JOB_TYPE_GPU_HEAVY]
+        gpu_jobs = sorted(
+            (j for j in jobs if int(obs["job_type"][j]) == JOB_TYPE_GPU_HEAVY),
+            key=lambda j: obs["job_exec_time"][j],
+        )
         if idle_cpus and gpu_jobs and self.gpu_indices:
-            min_gpu_ttc = min(float(obs["machine_time_to_completion"][g]) for g in self.gpu_indices)
-            for job in sorted(gpu_jobs, key=lambda j: obs["job_exec_time"][j]):
-                exec_time = float(obs["job_exec_time"][job])
-                cpu_finish = self._runtime(exec_time, self.cpu_factor)
-                gpu_finish = min_gpu_ttc + self._runtime(exec_time, self.gpu_factor)
+            estimates = self._gpu_finish_estimates(obs, gpu_jobs)
+            for job, gpu_finish in zip(gpu_jobs, estimates):
+                cpu_finish = self._runtime(float(obs["job_exec_time"][job]), self.cpu_factor)
                 if cpu_finish < gpu_finish:
                     self._log(
                         f"[Fallback] job {job} finishes at +{cpu_finish} on a CPU vs "
-                        f"+{gpu_finish:g} waiting for a GPU (min_gpu_ttc={min_gpu_ttc:g})"
+                        f"+{gpu_finish:g} waiting for a GPU"
                     )
                     return self._assign(obs, job, idle_cpus[0])
-            return self._wait(
-                f"waiting for a GPU is faster than the CPU slowdown (min_gpu_ttc={min_gpu_ttc:g})"
-            )
+            return self._wait("waiting for a GPU is faster than the CPU slowdown for every job")
         return self._wait("no idle machine matches any visible job type")
 
 
