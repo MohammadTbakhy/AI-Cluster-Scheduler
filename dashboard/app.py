@@ -32,6 +32,7 @@ from dashboard.simulator import (
     run_all_baselines,
     run_simulation,
 )
+from sim_env.scenarios import SCENARIOS
 
 # -----------------------------------------------------------------------------
 # Page Configuration
@@ -77,6 +78,17 @@ with st.sidebar:
         help="Select the scheduling policy or baseline algorithm to evaluate.",
     )
 
+    # Scenario Selector
+    scenario_names = list(SCENARIOS.keys())
+    selected_scenario = st.selectbox(
+        "Workload Scenario Preset",
+        options=scenario_names,
+        index=0,
+        format_func=lambda k: f"{k} — {SCENARIOS[k][0][:35]}...",
+        help="Select a predefined scenario configuration from sim_env/scenarios.py.",
+    )
+    st.caption(f"📌 {SCENARIOS[selected_scenario][0]}")
+
     st.markdown("---")
     st.markdown("### 🎲 Workload & Hardware")
 
@@ -84,7 +96,11 @@ with st.sidebar:
     with col_s1:
         seed = st.number_input("Random Seed", min_value=0, max_value=999, value=2, step=1)
     with col_s2:
-        n_jobs = st.number_input("Initial Jobs", min_value=1, max_value=30, value=10, step=1)
+        override_jobs = st.checkbox("Override Jobs", value=False)
+
+    n_jobs = None
+    if override_jobs:
+        n_jobs = st.number_input("Initial Jobs", min_value=1, max_value=50, value=10, step=1)
 
     with st.expander("Cluster Configuration", expanded=False):
         n_cpus = st.number_input("CPUs Count", min_value=1, max_value=8, value=4, step=1)
@@ -92,14 +108,15 @@ with st.sidebar:
         st.caption("Default: 4 CPUs + 2 GPUs (Heterogeneous cluster setup).")
 
     # Simulation engine cache
-    sim_key = f"{selected_policy}_{seed}_{n_jobs}_{n_cpus}_{n_gpus}"
+    sim_key = f"{selected_policy}_{selected_scenario}_{seed}_{n_jobs}_{n_cpus}_{n_gpus}"
     if st.session_state.current_sim_key != sim_key:
         st.session_state.sim_result = run_simulation(
             policy_name=selected_policy,
+            scenario_name=selected_scenario,
             seed=int(seed),
             n_cpus=int(n_cpus),
             n_gpus=int(n_gpus),
-            n_jobs=int(n_jobs),
+            n_jobs=int(n_jobs) if n_jobs is not None else None,
         )
         st.session_state.current_sim_key = sim_key
         st.session_state.step_idx = 0
@@ -119,7 +136,6 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("### ⏯️ Playback Engine")
 
-    # Callback functions for seamless UI reactivity
     def on_reset():
         st.session_state.step_idx = 0
         st.session_state.is_playing = False
@@ -145,7 +161,6 @@ with st.sidebar:
         st.session_state.is_playing = False
         st.session_state._need_advance = False
 
-    # Playback buttons in 2 rows to fit nicely in sidebar
     row1_c1, row1_c2 = st.columns(2)
     with row1_c1:
         st.button("⏮ Reset", on_click=on_reset, width="stretch")
@@ -159,7 +174,6 @@ with st.sidebar:
     with row2_c2:
         st.button("Step ▶", on_click=on_next, width="stretch")
 
-    # Scrubber slider
     st.slider(
         "Time Step Scrubbing",
         min_value=0,
@@ -199,14 +213,14 @@ snapshot = sim_result.steps[curr_step]
 # Main Dashboard Header
 # -----------------------------------------------------------------------------
 st.markdown(
-    """
+    f"""
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
         <div>
             <h1 style="margin: 0; font-size: 1.85rem; font-weight: 800; color: #f8fafc;">
                 ⚡ AI Parallel Job Scheduling in Heterogeneous Clusters
             </h1>
             <p style="margin: 4px 0 0 0; color: #94a3b8; font-size: 0.95rem;">
-                Real-Time Simulation, Hardware Monitoring & Policy Benchmarking
+                Scenario: <strong>{selected_scenario}</strong> | Policy: <strong>{selected_policy}</strong>
             </p>
         </div>
     </div>
@@ -244,7 +258,7 @@ with m_col3:
         f'<div class="metric-container">'
         f'<div class="metric-label">Mean Wait Time (W̄)</div>'
         f'<div class="metric-value">{snapshot.avg_wait_time:.2f} <span style="font-size: 0.85rem; color: #94a3b8;">s</span></div>'
-        f'<div class="metric-sub">Cumulative queue integral</div>'
+        f'<div class="metric-sub">Exact per-job wait average</div>'
         f'</div>'
     )
 
@@ -264,7 +278,7 @@ with m_col5:
         f'<div class="metric-container">'
         f'<div class="metric-label">Jobs Processed</div>'
         f'<div class="metric-value">{snapshot.jobs_completed} <span style="font-size: 0.85rem; color: #94a3b8;">/ {sim_result.total_jobs}</span></div>'
-        f'<div class="metric-sub">{snapshot.jobs_remaining} remaining in queue</div>'
+        f'<div class="metric-sub">{snapshot.jobs_remaining} waiting | {snapshot.total_jobs_arrived} arrived</div>'
         f'</div>'
     )
 
@@ -286,7 +300,6 @@ tab_live, tab_bench, tab_arch = st.tabs(
 # TAB 1: Live Cluster Execution
 # -----------------------------------------------------------------------------
 with tab_live:
-    # 1. Action banner
     st.html(
         render_action_banner(
             snapshot.action_type,
@@ -295,17 +308,14 @@ with tab_live:
         )
     )
 
-    # 2. Processor Hardware Cards
-    st.markdown("### 🎛️ Cluster Hardware Status (4 CPUs + 2 GPUs)")
+    st.markdown(f"### 🎛️ Cluster Hardware Status ({n_cpus} CPUs + {n_gpus} GPUs)")
     st.html(render_processor_cards(snapshot.machines))
 
-    # 3. Active Job Queue
     st.markdown(f"### 📋 Active Job Queue ({snapshot.jobs_remaining} jobs remaining)")
     st.html(render_queue_cards(snapshot.queue))
 
     st.html("<div style='margin-bottom: 16px;'></div>")
 
-    # 4. Gantt Timeline & Live Utilization
     col_gantt, col_util = st.columns([1.6, 1.0])
 
     with col_gantt:
@@ -331,37 +341,34 @@ with tab_live:
 with tab_bench:
     st.markdown("### 🏆 Head-to-Head Policy Tournament")
     st.markdown(
-        f"Evaluating all policies on the **exact same workload** (Seed `{seed}`, `{n_jobs}` jobs, "
+        f"Evaluating all policies on scenario **`{selected_scenario}`** (Seed `{seed}`, "
         f"`{n_cpus}` CPUs + `{n_gpus}` GPUs):"
     )
 
-    # Cached tournament simulation
-    bench_key = f"bench_{seed}_{n_cpus}_{n_gpus}_{n_jobs}"
+    bench_key = f"bench_{selected_scenario}_{seed}_{n_cpus}_{n_gpus}_{n_jobs}"
     if st.session_state.bench_key != bench_key:
         with st.spinner("Simulating all baseline policies..."):
             st.session_state.bench_results = run_all_baselines(
+                scenario_name=selected_scenario,
                 seed=int(seed),
                 n_cpus=int(n_cpus),
                 n_gpus=int(n_gpus),
-                n_jobs=int(n_jobs),
+                n_jobs=int(n_jobs) if n_jobs is not None else None,
             )
             st.session_state.bench_key = bench_key
 
     all_results = st.session_state.bench_results
 
-    # Render modern summary table (Zero pandas dependency)
     st.html(render_comparison_table(all_results))
 
-    # Comparative Plotly charts
     comp_fig = create_comparison_charts(all_results)
     st.plotly_chart(comp_fig, width="stretch")
 
-    # Architectural takeaway
     st.info(
         """
         💡 **Benchmark Analysis:**
-        * **Zero Misallocations:** **EASY Backfilling** and **Type-Aware Greedy** strictly protect hardware affinity (0 misallocations), preventing the heavy -5 penalty incurred by FIFO and SJF.
-        * **Makespan Advantage:** **EASY Backfilling** utilizes otherwise idle CPU cores by backfilling small CPU jobs while a GPU job waits for its reservation time, achieving the shortest makespan.
+        * **Zero Misallocations:** **EASY Backfilling** and **Type-Aware Greedy** strictly protect hardware affinity (0 misallocations), preventing the heavy -5 penalty (and 3x slowdown in `slow_misallocation` / `realistic` scenarios).
+        * **Makespan Advantage:** **EASY Backfilling** utilizes otherwise idle CPU cores by backfilling small CPU jobs while a GPU job waits for its reservation time.
         """
     )
 
@@ -384,18 +391,13 @@ with tab_arch:
         * **State ($S_t$):**
           * Processor occupancy: `machine_busy` $\\in \\{0, 1\\}^M$ ($M = 6$).
           * Processor remaining time: `machine_time_to_completion` $\\in [0, 100]^M$.
-          * Visible queue prefix: `job_exec_time`, `job_type`, `job_wait_time` for top $K = 10$ jobs.
+          * Visible queue prefix: `job_exec_time`, `job_type`, `job_wait_time` for top $K = 10$ jobs, plus true `queue_length`.
         * **Action ($A_t$):**
           * Discrete space of size $(K \\times M) + 1 = 61$.
-          * Actions $0 \\dots 59$: Assign job $j$ to processor $m$.
+          * Actions $0 \\dots 59$: Assign job $j$ to processor $m$ (with `action_masks()` validity support).
           * Action $60$: Explicit `WAIT` (hold allocations for 1 time unit).
         * **Reward Function ($R_t$):**
           $$R_t = -1.0 \\cdot N_{\\text{waiting}} + 10.0 \\cdot N_{\\text{completed}} - 5.0 \\cdot \\mathbf{1}_{\\text{misallocation}}$$
-
-        #### 3. Little's Law & Queue Integral
-        In discrete-time scheduling, the cumulative sum of queue lengths equals total job wait times:
-        $$\\sum_{t=1}^{T} \\text{QueueLength}(t) = \\sum_{j=1}^{N} \\text{WaitTime}(j)$$
-        This allows computing the exact average waiting time ($\\bar{W}$) without invasive per-job hooks.
         """
     )
 
