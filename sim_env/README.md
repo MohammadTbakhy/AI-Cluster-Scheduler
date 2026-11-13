@@ -8,6 +8,9 @@ Related files:
 |------|------|
 | `mdp_design.md` | Short MDP design (state, action, reward) |
 | `cluster_env.py` | Gymnasium environment that runs the simulator |
+| `scenarios.py` | Named, reproducible configurations (`default`, `high_load`, `gpu_bottleneck`, `slow_misallocation`, `online`, `realistic`), `make_env(name, **overrides)` and `split_seeds` for train/test seeds |
+| `job_sources.py` | Where jobs come from: `SyntheticJobSource` (random, default) and `TraceJobSource` (replay a trace with arrival times) |
+| `constants.py` | Job-type and machine-type encodings (re-exported by `cluster_env.py`) |
 | This file | Detailed algorithm and code walkthrough |
 
 ---
@@ -115,6 +118,8 @@ R_t = (-1)\times N_{\text{waiting}} \;+\; (+10)\times N_{\text{finished}} \;+\; 
 | Completion reward | \(+10\) per job that finishes this step | Encourage finishing work |
 | Misallocation penalty | \(-5\) if a GPU-heavy job is placed on a CPU | Respect heterogeneity |
 
+The three weights are constructor arguments whose defaults are the values above, so the project's MDP design is unchanged; other values are only for reward-shaping experiments.
+
 A good policy fills idle machines, keeps the queue short, and avoids putting GPU-heavy work on CPUs.
 
 ### 2.4 Time transition (simulator dynamics)
@@ -166,7 +171,19 @@ Default constructor arguments:
 | `min_job_time` / `max_job_time` | 1 / 10 | Random job runtime range |
 | `max_exec_time` | 100 | Upper bound in the observation space for runtimes |
 | `max_wait_time` | 1000 | Upper bound for waiting times in the observation |
+| `max_queue_length` | 1000 | Upper bound for `queue_length` in the observation |
 | `max_episode_steps` | 1000 | Truncation limit |
+| `arrival_rate` | 0.0 | Mean new jobs per step (Poisson). 0 = fixed queue, as before |
+| `max_arrivals` | `None` | Cap on new jobs per episode; required when `arrival_rate > 0` |
+| `runtime_factors` | `None` | `{(job_type, machine_type): factor}` runtime multipliers. Default 1.0 everywhere |
+| `wasted_gpu_penalty` | 0.0 | Reward (<= 0) when a CPU-heavy job is placed on a GPU. 0 = off |
+| `wait_penalty` | -1.0 | Reward per job waiting in the queue each step (must be <= 0). Default = `WAIT_PENALTY` |
+| `completion_reward` | 10.0 | Reward per job finished this step. Default = `COMPLETION_REWARD` |
+| `misallocation_penalty` | -5.0 | Reward when a GPU-heavy job is placed on a CPU (must be <= 0). Default = `MISALLOCATION_PENALTY` |
+| `job_source` | `None` | A `JobSource` to take jobs from. `None` builds a `SyntheticJobSource` from `n_initial_jobs`, `min_job_time`, `max_job_time`, `arrival_rate`, `max_arrivals` (these five are ignored when a source is given) |
+| `gpu_heavy_prob` | 0.5 | Probability that a random job is GPU-heavy (synthetic jobs only) |
+| `runtime_distribution` | `"uniform"` | `"uniform"` or `"lognormal"` (many short jobs, a few long ones; clipped to `[min_job_time, max_job_time]`) |
+| `runtime_sigma` | 0.8 | Spread of the lognormal distribution (larger = heavier tail) |
 | `render_mode` | `None` | If `"human"`, `render()` prints the state |
 
 Machine order is fixed: all CPUs first, then all GPUs, stored in `machine_types`.
@@ -187,6 +204,7 @@ This is the conceptual core: what the agent sees and what it can do.
   job_exec_time:              Box(..., shape=(10,))       # first 10 runtimes
   job_type:                   MultiDiscrete([3]*10)       # 0/1/2
   job_wait_time:              Box(0, max_wait_time)       # first 10 wait times
+  queue_length:               Box(0, max_queue_length, (1,))  # TRUE queue size
 }
 ```
 
@@ -239,17 +257,25 @@ If a job with runtime 1 is assigned, time then advances by 1 immediately, so tha
 | Method | Role |
 |--------|------|
 | `_reset_internal_state` | Zero counters, arrays, and the queue |
-| `_sample_job` | Random job: type 1 or 2, runtime in `[min_job_time, max_job_time]` |
+| `_new_job` | Turn a job spec from the job source into a queue record (id, arrival time, ...) |
 | `_sync_obs_from_state` | Copy the first 10 jobs and machine times into observation arrays |
 | `_get_obs` | Return a copy so the agent cannot mutate internal state |
-| `_get_info` | Diagnostics: time, queue length, completed count |
+| `_get_info` | Diagnostics: time, queue length, completed count, `action_mask` |
+| `action_masks` | Boolean mask of valid actions (job exists and machine idle; WAIT always valid) |
+| `_add_arrivals` | Add the jobs the job source says arrive now (Poisson arrivals or trace jobs) |
+| `_runtime` | Actual runtime = `ceil(exec_time * factor)`, at least 1 |
+| `job_records` | Copies of all per-job records (for evaluation only) |
 | `render` | Print a snapshot when `render_mode="human"` |
 
 Each queued job is a dict:
 
 ```python
-{"exec_time": float, "job_type": int, "wait_time": float}
+{"id": int, "exec_time": float, "job_type": int, "wait_time": float,
+ "arrival_time": int, "start_time": int | None, "finish_time": int | None,
+ "machine": int | None, "run_time": float | None}
 ```
+
+`exec_time` is the nominal runtime the agent sees; `run_time` is the actual runtime on the chosen machine (they differ only when `runtime_factors` is set). `start_time`, `finish_time`, `machine` and `run_time` stay `None` until the job reaches that stage.
 
 ### 3.8 `if __name__ == "__main__"`
 
@@ -300,9 +326,39 @@ while not (terminated or truncated):
 print(info["jobs_completed"], info["sim_time"])
 ```
 
+### Scenario presets
+
+```python
+from sim_env.scenarios import make_env, split_seeds
+
+env = make_env("realistic")                 # a named configuration
+env = make_env("online", n_gpus=4)          # preset + single overrides
+train_seeds, test_seeds = split_seeds(n_train=100, n_test=20)   # disjoint seed lists
+```
+
+Train the agent only on `train_seeds` and report results on `test_seeds`. `python run_baselines.py --list-scenarios` prints the descriptions.
+
+### Replaying a job trace
+
+Jobs can come from a CSV file with the columns `arrival_time`, `runtime` and `job_type` (`cpu`/`gpu`):
+
+```python
+from sim_env.cluster_env import ClusterEnv
+from sim_env.job_sources import TraceJobSource
+from utils.trace_loader import load_trace_csv
+
+trace = load_trace_csv("data/my_trace.csv", time_unit=60)   # seconds -> 1-minute steps
+env = ClusterEnv(job_source=TraceJobSource(trace), max_exec_time=500)
+```
+
+Jobs with `arrival_time <= 0` form the initial queue; the others join the queue when the simulation reaches their arrival time. Replay is deterministic (the seed is not used). `reset(options={"n_jobs": n})` uses only the first `n` jobs of the trace. If a trace has long jobs, raise `max_exec_time` (the env refuses a runtime above it). A small example is in `tests/data/sample_trace.csv`.
+
+The env is also registered with Gymnasium once `sim_env.cluster_env` is imported, so it can be created with `gym.make("ClusterScheduler-v0", n_cpus=2)`. It passes `gymnasium.utils.env_checker.check_env`.
+
 Useful `info` fields:
 
-- `assigned`, `invalid_action`, `misallocated`
+- `assigned`, `invalid_action`, `misallocated`, `wasted_gpu`
+- `action_mask` (bool array over all actions, also from `env.action_masks()`)
 - `jobs_finished_this_step`
 - `queue_length`, `jobs_completed`, `sim_time`
 
@@ -310,7 +366,7 @@ Useful `info` fields:
 
 ## 6. Next steps
 
-The simulator is ready. Upcoming project work:
+`utils/wrappers.py` provides `NormalizeObs`, a wrapper that scales every observation to [0, 1] for neural networks. The simulator is ready. Upcoming project work:
 
 1. Baseline heuristics in `agents/`: FIFO, SJF, type-aware Greedy, and EASY Backfilling (done; run `python run_baselines.py`)
 2. An RL agent (e.g. DQN) trained on `ClusterEnv`
@@ -321,8 +377,10 @@ The simulator is ready. Upcoming project work:
 
 ## 7. Current limitations
 
-- Jobs are sampled randomly; there are no real cluster logs yet
-- No new jobs arrive during an episode (the queue is fixed at `reset`)
-- Heterogeneity penalty is one-directional: GPU-heavy on CPU only
-- The agent sees only the first 10 jobs even if the queue is longer
-- Runtime is the same on CPU and GPU (no slowdown by machine type). That can be added later so a bad placement is physically slower, not only a reward penalty
+- Jobs are sampled randomly by default; real logs can be replayed with `TraceJobSource`, but no real college-cluster logs are in the repo yet
+- By default no new jobs arrive during an episode (the queue is fixed at `reset`); set `arrival_rate` and `max_arrivals` to enable arrivals
+- The heterogeneity penalty is one-directional by default (GPU-heavy on CPU); set `wasted_gpu_penalty` to also penalize CPU-heavy on GPU
+- The agent sees only the first 10 jobs, but `queue_length` in the observation tells it the true queue size
+- EASY Backfilling compares a candidate's nominal runtime with the reservation time, which is exact in every preset but approximate if a job's *preferred* machine type is given a factor other than 1.0 (see the `EASYBackfillPolicy` docstring)
+- By default runtime is the same on every machine; set `runtime_factors` so a bad placement is physically slower, not only a reward penalty
+- Invalid actions are still a no-op (a lost step); use `action_masks()` to avoid them
