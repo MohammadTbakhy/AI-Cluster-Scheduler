@@ -16,6 +16,7 @@ from agents.baselines import (
     GreedyPolicy,
     RandomValidPolicy,
     SJFPolicy,
+    SmartGreedyPolicy,
 )
 from sim_env.cluster_env import (
     JOB_TYPE_CPU_HEAVY,
@@ -41,6 +42,7 @@ MACHINE_TYPE_NAMES = {
 AVAILABLE_POLICIES = {
     "EASY Backfilling": EASYBackfillPolicy,
     "Type-Aware Greedy": GreedyPolicy,
+    "Smart Greedy (cost-aware)": SmartGreedyPolicy,
     "SJF (Shortest Job First)": SJFPolicy,
     "FIFO (First In First Out)": FIFOPolicy,
     "Random Valid Policy": RandomValidPolicy,

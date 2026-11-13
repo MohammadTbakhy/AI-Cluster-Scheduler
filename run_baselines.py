@@ -15,13 +15,20 @@ from __future__ import annotations
 
 import argparse
 
-from agents import EASYBackfillPolicy, FIFOPolicy, GreedyPolicy, RandomValidPolicy, SJFPolicy
+from agents import (
+    EASYBackfillPolicy,
+    FIFOPolicy,
+    GreedyPolicy,
+    RandomValidPolicy,
+    SJFPolicy,
+    SmartGreedyPolicy,
+)
 from sim_env.cluster_env import ClusterEnv
 from sim_env.constants import JOB_TYPE_GPU_HEAVY, MACHINE_CPU
 from sim_env.scenarios import SCENARIOS, scenario_kwargs
 from utils.evaluation import evaluate_policy, export_results
 
-POLICIES = [FIFOPolicy, SJFPolicy, GreedyPolicy, EASYBackfillPolicy]
+POLICIES = [FIFOPolicy, SJFPolicy, GreedyPolicy, SmartGreedyPolicy, EASYBackfillPolicy]
 
 
 def parse_args() -> argparse.Namespace:
@@ -87,7 +94,7 @@ def main() -> None:
     )
 
     header = (
-        f"{'policy':<8} {'seed':>6} {'reward':>9} {'makespan':>9} "
+        f"{'policy':<11} {'seed':>6} {'reward':>9} {'makespan':>9} "
         f"{'avg_wait':>9} {'slowdown':>9} {'misalloc':>9} {'invalid':>8} {'done':>5}"
     )
     print(header)
@@ -104,7 +111,7 @@ def main() -> None:
         if args.per_seed or args.verbose:
             for r in results:
                 print(
-                    f"{policy.name:<8} {r['seed']:>6} {r['total_reward']:>9.1f} "
+                    f"{policy.name:<11} {r['seed']:>6} {r['total_reward']:>9.1f} "
                     f"{r['makespan']:>9} {r['avg_wait']:>9.2f} {r['avg_slowdown']:>9.2f} "
                     f"{r['misallocations']:>9} {r['invalid_actions']:>8} "
                     f"{str(r['terminated']):>5}"
@@ -112,7 +119,7 @@ def main() -> None:
 
         n = len(results)
         print(
-            f"{policy.name:<8} {'mean':>6} "
+            f"{policy.name:<11} {'mean':>6} "
             f"{sum(r['total_reward'] for r in results) / n:>9.1f} "
             f"{sum(r['makespan'] for r in results) / n:>9.1f} "
             f"{sum(r['avg_wait'] for r in results) / n:>9.2f} "
@@ -124,7 +131,7 @@ def main() -> None:
         if args.ci:
             summary = evaluation["summary"]
             print(
-                f"{'':<8} {'+/-95%':>6} {summary['total_reward']['ci95']:>9.1f} "
+                f"{'':<11} {'+/-95%':>6} {summary['total_reward']['ci95']:>9.1f} "
                 f"{summary['makespan']['ci95']:>9.1f} {summary['avg_wait']['ci95']:>9.2f} "
                 f"{summary['avg_slowdown']['ci95']:>9.2f} "
                 f"{summary['misallocations']['ci95']:>9.1f}"

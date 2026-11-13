@@ -13,7 +13,7 @@ Modern computing systems run a massive number of jobs concurrently on heterogene
 ## 📂 Project Structure
 * 📁 `data/`: Real cluster logs and dataset files.
 * 📁 `sim_env/`: The custom simulator code (Environment) modeling the cluster. See [`sim_env/README.md`](sim_env/README.md) for a detailed explanation of the MDP algorithm and `cluster_env.py`.
-* 📁 `agents/`: The AI models (RL agents) and traditional heuristic baseline algorithms. `base_policy.py` defines the shared `select_action(obs)` interface; `baselines.py` implements FIFO, SJF, type-aware Greedy, EASY Backfilling and a `RandomValidPolicy` (random among valid actions, the lower bound an agent must beat).
+* 📁 `agents/`: The AI models (RL agents) and traditional heuristic baseline algorithms. `base_policy.py` defines the shared `select_action(obs)` interface; `baselines.py` implements FIFO, SJF, type-aware Greedy, SmartGreedy (Greedy that moves a GPU-heavy job to an idle CPU when that finishes it sooner despite the CPU slowdown), EASY Backfilling and a `RandomValidPolicy` (random among valid actions, the lower bound an agent must beat).
 * 📁 `dashboard/`: Interactive Streamlit dashboard for real-time cluster visualization, Gantt timelines, and baseline benchmarking.
 * 📁 `notebooks/`: Jupyter Notebooks for data analysis and prototyping.
 * 📁 `utils/`: Helper functions, data parsers, and evaluation metrics (`evaluation.py`: run an episode, `evaluate_policy` over many seeds with mean / std / 95% CI, and CSV/JSON export; `wrappers.py`: `NormalizeObs` observation wrapper; `trace_loader.py`: read a CSV job trace).
@@ -25,7 +25,7 @@ Modern computing systems run a massive number of jobs concurrently on heterogene
 ```bash
 pip install -r requirements.txt
 python sim_env/cluster_env.py               # simulator smoke test (random actions)
-python run_baselines.py                     # benchmark FIFO / SJF / Greedy / EASY on seeds 0..9
+python run_baselines.py                     # benchmark FIFO / SJF / Greedy / SmartGreedy / EASY on seeds 0..9
 python run_baselines.py --seeds 0 --verbose # trace every scheduling decision
 python run_baselines.py --list-scenarios    # named presets: default, high_load, online, realistic, ...
 python run_baselines.py --scenario realistic # benchmark on a preset (flags such as --n-gpus override it)
