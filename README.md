@@ -14,6 +14,7 @@ Modern computing systems run a massive number of jobs concurrently on heterogene
 * 📁 `data/`: Real cluster logs and dataset files.
 * 📁 `sim_env/`: The custom simulator code (Environment) modeling the cluster. See [`sim_env/README.md`](sim_env/README.md) for a detailed explanation of the MDP algorithm and `cluster_env.py`.
 * 📁 `agents/`: The AI models (RL agents) and traditional heuristic baseline algorithms. `base_policy.py` defines the shared `select_action(obs)` interface; `baselines.py` implements FIFO, SJF, type-aware Greedy, EASY Backfilling and a `RandomValidPolicy` (random among valid actions, the lower bound an agent must beat).
+* 📁 `dashboard/`: Interactive Streamlit dashboard for real-time cluster visualization, Gantt timelines, and baseline benchmarking.
 * 📁 `notebooks/`: Jupyter Notebooks for data analysis and prototyping.
 * 📁 `utils/`: Helper functions, data parsers, and evaluation metrics (`evaluation.py`: run an episode, `evaluate_policy` over many seeds with mean / std / 95% CI, and CSV/JSON export; `wrappers.py`: `NormalizeObs` observation wrapper; `trace_loader.py`: read a CSV job trace).
 * 📁 `tests/`: `pytest` tests for the policies and metrics.
@@ -32,6 +33,7 @@ python run_baselines.py --with-random --ci --out results.csv  # add the random l
 python run_baselines.py --arrival-rate 0.7 --max-arrivals 20 --n-jobs 5   # jobs arrive during the episode
 python run_baselines.py --gpu-heavy-on-cpu-factor 3                      # GPU-heavy job is 3x slower on a CPU
 python -m pytest                            # run the tests
+python run_dashboard.py                     # launch the interactive Streamlit dashboard (or: streamlit run dashboard/app.py)
 ```
 `run_baselines.py` reports, per policy: total reward, makespan (`sim_time` at the end), average waiting time (time from reset until a job starts), average slowdown (turnaround / runtime; 1.0 = never waited), and number of misallocations (GPU-heavy job on a CPU).
 
