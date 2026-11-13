@@ -337,3 +337,58 @@ def test_reward_weight_signs_are_validated():
     with pytest.raises(ValueError):
         ClusterEnv(misallocation_penalty=3.0)
     ClusterEnv(completion_reward=0.0)  # zero or negative completion reward is allowed
+
+
+# ----- Invalid-action penalty --------------------------------------------------
+
+
+def test_default_invalid_action_penalty_is_the_module_constant():
+    from sim_env.cluster_env import INVALID_ACTION_PENALTY
+
+    assert ClusterEnv().invalid_action_penalty == INVALID_ACTION_PENALTY == -2.0
+
+
+def test_invalid_action_is_penalized_but_wait_is_not():
+    # One CPU and one job with runtime 5: put the job on the CPU first, so the
+    # queue is empty (no wait penalty) and nothing finishes in the next step.
+    env = ClusterEnv(n_cpus=1, n_gpus=0, min_job_time=5, max_job_time=5)
+    env.reset(seed=0, options={"n_jobs": 1})
+    env.step(0)
+    _, reward, _, _, info = env.step(0)  # job 0 no longer exists -> invalid
+    assert info["invalid_action"] and reward == -2.0
+    _, reward, _, _, info = env.step(env.wait_action)  # WAIT is a valid choice
+    assert not info["invalid_action"] and reward == 0.0
+
+
+def test_invalid_action_penalty_is_configurable_and_validated():
+    import pytest
+
+    env = ClusterEnv(n_cpus=1, n_gpus=0, min_job_time=5, max_job_time=5, invalid_action_penalty=0.0)
+    env.reset(seed=0, options={"n_jobs": 1})
+    env.step(0)
+    _, reward, _, _, info = env.step(0)
+    assert info["invalid_action"] and reward == 0.0  # 0.0 turns the penalty off
+    with pytest.raises(ValueError):
+        ClusterEnv(invalid_action_penalty=1.0)
+
+
+# ----- total_arrived_jobs ------------------------------------------------------
+
+
+def test_total_arrived_jobs_counts_initial_jobs_at_reset():
+    env = ClusterEnv()
+    _, info = env.reset(seed=0, options={"n_jobs": 7})
+    assert info["total_arrived_jobs"] == env.total_arrived_jobs == 7
+
+
+def test_total_arrived_jobs_includes_jobs_that_arrive_later():
+    env = ClusterEnv(n_initial_jobs=3, arrival_rate=1.0, max_arrivals=12)
+    env.reset(seed=1)
+    env.action_space.seed(1)  # reproducible random actions
+    terminated = truncated = False
+    while not (terminated or truncated):
+        _, _, terminated, truncated, info = env.step(env.action_space.sample())
+        # Every job that entered is waiting, running or finished.
+        running = int(env._machine_busy.sum())
+        assert info["total_arrived_jobs"] == info["queue_length"] + running + info["jobs_completed"]
+    assert info["total_arrived_jobs"] == 3 + 12 == len(env.job_records())

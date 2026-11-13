@@ -7,6 +7,7 @@ from agents.baselines import (
     GreedyPolicy,
     RandomValidPolicy,
     SJFPolicy,
+    SmartGreedyPolicy,
 )
 
 __all__ = [
@@ -14,6 +15,7 @@ __all__ = [
     "FIFOPolicy",
     "SJFPolicy",
     "GreedyPolicy",
+    "SmartGreedyPolicy",
     "EASYBackfillPolicy",
     "RandomValidPolicy",
 ]

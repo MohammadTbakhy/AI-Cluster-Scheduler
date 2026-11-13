@@ -8,7 +8,7 @@ Markov Decision Process (see also ``mdp_design.md`` and ``README.md``):
   (estimated runtime, CPU-heavy vs GPU-heavy type, waiting time).
 - Action: assign one visible job to one machine, or WAIT.
 - Reward: -1 per waiting job, +10 per job that finishes this step, -5 if a
-  GPU-heavy job is assigned to a CPU.
+  GPU-heavy job is assigned to a CPU, -2 if the action was invalid.
 
 ``reset`` samples an initial job queue. ``step`` applies the action, advances
 time by one unit, updates machines and the queue, then returns the Gymnasium
@@ -49,6 +49,10 @@ MAX_QUEUE_OBSERVE = 10
 WAIT_PENALTY = -1.0
 COMPLETION_REWARD = 10.0
 MISALLOCATION_PENALTY = -5.0
+# Choosing a missing job or a busy machine wastes the step; this small penalty
+# stops a learning agent from repeating such actions (use action_masks() to
+# avoid them completely).
+INVALID_ACTION_PENALTY = -2.0
 
 
 class ClusterEnv(gym.Env):
@@ -74,6 +78,7 @@ class ClusterEnv(gym.Env):
         wait_penalty: float = WAIT_PENALTY,
         completion_reward: float = COMPLETION_REWARD,
         misallocation_penalty: float = MISALLOCATION_PENALTY,
+        invalid_action_penalty: float = INVALID_ACTION_PENALTY,
         job_source: JobSource | None = None,
         gpu_heavy_prob: float = 0.5,
         runtime_distribution: str = "uniform",
@@ -110,11 +115,14 @@ class ClusterEnv(gym.Env):
 
         # Reward weights. The defaults are the module constants (the project's MDP
         # design); other values are only for reward-shaping experiments.
-        if wait_penalty > 0 or misallocation_penalty > 0:
-            raise ValueError("wait_penalty and misallocation_penalty must be <= 0.")
+        if wait_penalty > 0 or misallocation_penalty > 0 or invalid_action_penalty > 0:
+            raise ValueError(
+                "wait_penalty, misallocation_penalty and invalid_action_penalty must be <= 0."
+            )
         self.wait_penalty = float(wait_penalty)
         self.completion_reward = float(completion_reward)
         self.misallocation_penalty = float(misallocation_penalty)
+        self.invalid_action_penalty = float(invalid_action_penalty)
         # Extra reward (<= 0) when a CPU-heavy job occupies a GPU, i.e. the
         # opposite direction of MISALLOCATION_PENALTY. 0.0 = not penalized.
         if wasted_gpu_penalty > 0:
@@ -286,7 +294,6 @@ class ClusterEnv(gym.Env):
         self.sim_time += 1
         self.episode_steps += 1
 
-        finished = 0
         busy = self._machine_busy.astype(bool)
         self._machine_ttc[busy] -= 1.0
         completed_mask = busy & (self._machine_ttc <= 0.0)
@@ -308,6 +315,8 @@ class ClusterEnv(gym.Env):
             reward += self.misallocation_penalty
         if wasted_gpu:
             reward += self.wasted_gpu_penalty
+        if invalid_action:
+            reward += self.invalid_action_penalty
 
         # New jobs join at the end of the step: they were not waiting during it
         # (no penalty yet) and become visible in the next observation.
@@ -393,6 +402,16 @@ class ClusterEnv(gym.Env):
         for spec in self.job_source.arrivals(self.np_random, self.sim_time):
             self.job_queue.append(self._new_job(spec))
 
+    @property
+    def total_arrived_jobs(self) -> int:
+        """Number of jobs that have entered the system so far this episode.
+
+        Counts the initial queue plus every job that arrived later (waiting,
+        running or finished). It is read from the per-job records, so it can
+        never disagree with ``job_records()``.
+        """
+        return len(self._all_jobs)
+
     def job_records(self) -> list[dict]:
         """Copies of the records of every job created so far, ordered by job id.
 
@@ -437,6 +456,7 @@ class ClusterEnv(gym.Env):
             "sim_time": self.sim_time,
             "queue_length": len(self.job_queue),
             "jobs_completed": self.jobs_completed,
+            "total_arrived_jobs": self.total_arrived_jobs,
             "action_mask": self.action_masks(),
         }
 

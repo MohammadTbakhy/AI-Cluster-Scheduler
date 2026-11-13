@@ -3,6 +3,7 @@
 import sys
 
 import run_baselines
+from agents import SmartGreedyPolicy
 from sim_env.cluster_env import JOB_TYPE_GPU_HEAVY, MACHINE_CPU
 
 
@@ -33,3 +34,7 @@ def test_runtime_factor_flag_adds_to_the_scenario_factors():
     assert env.runtime_factors[(JOB_TYPE_GPU_HEAVY, MACHINE_CPU)] == 2.0
     env = build("--scenario", "slow_misallocation", "--gpu-heavy-on-cpu-factor", "5")
     assert env.runtime_factors[(JOB_TYPE_GPU_HEAVY, MACHINE_CPU)] == 5.0
+
+
+def test_smart_greedy_is_benchmarked():
+    assert SmartGreedyPolicy in run_baselines.POLICIES

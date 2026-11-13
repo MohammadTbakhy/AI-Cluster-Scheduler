@@ -77,3 +77,57 @@ def test_wait_matches_reward_with_online_arrivals():
             )
             total_wait = r["avg_wait"] * r["jobs_total"]
             assert abs(wait_part - WAIT_PENALTY * total_wait) < 1e-6
+
+
+# ----- CPU / GPU utilization ---------------------------------------------------
+
+
+def test_utilization_single_cpu_is_always_busy():
+    # One CPU running two jobs back to back: busy for the whole makespan.
+    env = ClusterEnv(n_cpus=1, n_gpus=0)
+    r = run_episode(env, FIFOPolicy(env), seed=0, n_jobs=2)
+    assert r["cpu_utilization"] == 1.0
+    assert r["gpu_utilization"] == 0.0  # no GPU in this cluster
+
+
+def test_utilization_one_job_on_two_cpus_is_one_half():
+    env = ClusterEnv(n_cpus=2, n_gpus=0)
+    r = run_episode(env, FIFOPolicy(env), seed=0, n_jobs=1)
+    assert r["cpu_utilization"] == 0.5
+
+
+def test_utilization_matches_a_step_by_step_busy_count():
+    # Independent check: count, at every step, the machines that were busy
+    # during that step (busy before the action, plus the one just assigned).
+    import numpy as np
+
+    from sim_env.cluster_env import JOB_TYPE_GPU_HEAVY, MACHINE_CPU
+
+    env = ClusterEnv(
+        n_initial_jobs=8, arrival_rate=0.5, max_arrivals=10,
+        runtime_factors={(JOB_TYPE_GPU_HEAVY, MACHINE_CPU): 3.0},
+    )
+    for policy_cls in (FIFOPolicy, SJFPolicy, GreedyPolicy, EASYBackfillPolicy):
+        for seed in range(5):
+            policy = policy_cls(env)
+            result = run_episode(env, policy, seed)
+
+            obs, _ = env.reset(seed=seed)
+            policy.reset()
+            cpu_ticks = gpu_ticks = 0
+            terminated = truncated = False
+            while not (terminated or truncated):
+                action = policy.select_action(obs)
+                busy = obs["machine_busy"].astype(bool)
+                _, machine = env.decode_action(action)
+                obs, _, terminated, truncated, info = env.step(action)
+                if info["assigned"]:
+                    busy[machine] = True
+                cpu_ticks += int(busy[: env.n_cpus].sum())
+                gpu_ticks += int(busy[env.n_cpus :].sum())
+
+            makespan = result["makespan"]
+            assert np.isclose(result["cpu_utilization"], cpu_ticks / (makespan * env.n_cpus))
+            assert np.isclose(result["gpu_utilization"], gpu_ticks / (makespan * env.n_gpus))
+            assert 0.0 < result["cpu_utilization"] <= 1.0
+            assert 0.0 < result["gpu_utilization"] <= 1.0

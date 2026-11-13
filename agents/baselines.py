@@ -1,4 +1,5 @@
-"""Baseline scheduling policies: FIFO, SJF, Greedy, EASY Backfilling and a random one.
+"""Baseline scheduling policies: FIFO, SJF, Greedy, SmartGreedy, EASY Backfilling
+and a random one.
 
 All of them only choose among visible jobs and idle machines, so any
 assignment they return is valid. FIFO and SJF are work-conserving: they
@@ -8,19 +9,12 @@ lower bound a learned agent must clearly beat.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
-from sim_env.cluster_env import (
-    JOB_TYPE_CPU_HEAVY,
-    JOB_TYPE_GPU_HEAVY,
-    MACHINE_CPU,
-    MACHINE_GPU,
-)
-
 from agents.base_policy import BasePolicy
-
-# The machine type that each job type should run on.
-PREFERRED_MACHINE = {JOB_TYPE_CPU_HEAVY: MACHINE_CPU, JOB_TYPE_GPU_HEAVY: MACHINE_GPU}
+from sim_env.constants import JOB_TYPE_GPU_HEAVY, MACHINE_CPU, MACHINE_GPU
 
 
 class FIFOPolicy(BasePolicy):
@@ -73,20 +67,91 @@ class GreedyPolicy(BasePolicy):
 
     name = "Greedy"
 
+    def _choose(self, obs: dict) -> int:
+        jobs = self._visible_jobs(obs)
+        machines = self._free_machines(obs)
+        if not jobs:
+            return self._wait("queue is empty")
+        if not machines:
+            return self._wait("no idle machine")
+
+        pair = self._shortest_matching_pair(obs, jobs, machines)
+        if pair is not None:
+            return self._assign(obs, *pair)
+        return self._wait("no idle machine matches any visible job type")
+
+    def _shortest_matching_pair(
+        self, obs: dict, jobs: list[int], machines: list[int]
+    ) -> tuple[int, int] | None:
+        """Rules 1-2: (job, machine) of the shortest job with a matching idle machine."""
+        # Scan jobs from shortest to longest; sorted() is stable, so equal
+        # exec times keep queue order (oldest first).
+        for job in sorted(jobs, key=lambda j: obs["job_exec_time"][j]):
+            job_type = int(obs["job_type"][job])
+            for machine in machines:
+                if self._compatible(job_type, machine):
+                    return job, machine
+        return None
+
+
+class SmartGreedyPolicy(GreedyPolicy):
+    """Cost-aware Greedy: may run a GPU-heavy job on an idle CPU when that is faster.
+
+    Rules, applied at every step:
+    1. Exactly like ``GreedyPolicy``: if some visible job has an idle machine of
+       its preferred type, run the shortest such job there.
+    2. Otherwise (fallback) all GPUs are busy. Estimate when each visible
+       GPU-heavy job would finish if it waited for a GPU: hand the GPUs out to
+       the visible GPU-heavy jobs in Greedy's order (shortest first), each job
+       taking the GPU that frees up first. So a job waits not only for the
+       running jobs (``machine_time_to_completion``) but also for the shorter
+       GPU-heavy jobs ahead of it. For the shortest job this estimate is simply
+       ``min_gpu_ttc + gpu_runtime``.
+    3. Scan the GPU-heavy jobs in that same order and put the first one whose
+       CPU finish time ``cpu_runtime = ceil(exec * cpu_factor)`` is strictly
+       sooner than its estimated GPU finish time on the lowest-index idle CPU.
+    4. If no job passes the test, WAIT.
+
+    ``cpu_factor`` / ``gpu_factor`` are the env's ``runtime_factors`` for a
+    GPU-heavy job on a CPU / GPU (static cluster configuration, read once).
+    With the default factor 1.0 there is no slowdown, so a GPU-heavy job takes
+    any idle CPU whenever all GPUs are busy; with factor 3.0 (scenarios
+    ``slow_misallocation`` and ``realistic``) a job moves to a CPU only when the
+    GPU queue in front of it is long. The policy optimizes finish time, not
+    reward, so it ignores the misallocation penalty. Jobs beyond the 10 visible
+    slots are not seen, so the estimated GPU wait can only be too short, which
+    errs on the side of waiting for the GPU.
+    """
+
+    name = "SmartGreedy"
+
     def __init__(self, env, verbose: bool = False) -> None:
         super().__init__(env, verbose)
-        present = set(int(t) for t in self.machine_types)
-        # Job types whose preferred machine type does not exist in this cluster.
-        self.unplaceable_types = {
-            job_type
-            for job_type, machine_type in PREFERRED_MACHINE.items()
-            if machine_type not in present
-        }
+        self.cpu_factor = float(env.runtime_factors[(JOB_TYPE_GPU_HEAVY, MACHINE_CPU)])
+        self.gpu_factor = float(env.runtime_factors[(JOB_TYPE_GPU_HEAVY, MACHINE_GPU)])
+        self.gpu_indices = [
+            m for m in range(self.n_machines) if self.machine_types[m] == MACHINE_GPU
+        ]
 
-    def _compatible(self, job_type: int, machine_index: int) -> bool:
-        if job_type in self.unplaceable_types:
-            return True
-        return int(self.machine_types[machine_index]) == PREFERRED_MACHINE[job_type]
+    @staticmethod
+    def _runtime(exec_time: float, factor: float) -> int:
+        """Same rounding as the simulator: ceil(exec * factor), at least 1 step."""
+        return max(1, math.ceil(exec_time * factor - 1e-9))
+
+    def _gpu_finish_estimates(self, obs: dict, gpu_jobs: list[int]) -> list[float]:
+        """Estimated GPU finish time of each job in ``gpu_jobs`` (already in order).
+
+        Every job, in turn, takes the GPU that becomes free first and keeps it
+        busy for its GPU runtime.
+        """
+        gpu_free = [float(obs["machine_time_to_completion"][g]) for g in self.gpu_indices]
+        estimates = []
+        for job in gpu_jobs:
+            first = min(range(len(gpu_free)), key=lambda i: gpu_free[i])
+            finish = gpu_free[first] + self._runtime(float(obs["job_exec_time"][job]), self.gpu_factor)
+            gpu_free[first] = finish
+            estimates.append(finish)
+        return estimates
 
     def _choose(self, obs: dict) -> int:
         jobs = self._visible_jobs(obs)
@@ -96,13 +161,28 @@ class GreedyPolicy(BasePolicy):
         if not machines:
             return self._wait("no idle machine")
 
-        # Scan jobs from shortest to longest; sorted() is stable, so equal
-        # exec times keep queue order (oldest first).
-        for job in sorted(jobs, key=lambda j: obs["job_exec_time"][j]):
-            job_type = int(obs["job_type"][job])
-            for machine in machines:
-                if self._compatible(job_type, machine):
-                    return self._assign(obs, job, machine)
+        # Rule 1: plain Greedy.
+        pair = self._shortest_matching_pair(obs, jobs, machines)
+        if pair is not None:
+            return self._assign(obs, *pair)
+
+        # Rules 2-3: fallback of a GPU-heavy job onto an idle CPU.
+        idle_cpus = [m for m in machines if self.machine_types[m] == MACHINE_CPU]
+        gpu_jobs = sorted(
+            (j for j in jobs if int(obs["job_type"][j]) == JOB_TYPE_GPU_HEAVY),
+            key=lambda j: obs["job_exec_time"][j],
+        )
+        if idle_cpus and gpu_jobs and self.gpu_indices:
+            estimates = self._gpu_finish_estimates(obs, gpu_jobs)
+            for job, gpu_finish in zip(gpu_jobs, estimates):
+                cpu_finish = self._runtime(float(obs["job_exec_time"][job]), self.cpu_factor)
+                if cpu_finish < gpu_finish:
+                    self._log(
+                        f"[Fallback] job {job} finishes at +{cpu_finish} on a CPU vs "
+                        f"+{gpu_finish:g} waiting for a GPU"
+                    )
+                    return self._assign(obs, job, idle_cpus[0])
+            return self._wait("waiting for a GPU is faster than the CPU slowdown for every job")
         return self._wait("no idle machine matches any visible job type")
 
 
@@ -123,6 +203,18 @@ class EASYBackfillPolicy(BasePolicy):
             reservation begins).
     4. If no candidate job can be backfilled, WAIT for a machine to free up.
 
+    Behaviour with single-machine jobs (important for the report): every job
+    in this simulator needs exactly one machine. So whenever *any* machine
+    compatible with HOL is idle, Step 2 already runs HOL there. Step 3 is
+    reached only when every idle machine is of the type HOL does *not* need,
+    so ``not self._compatible(hol_type, machine)`` is always True and the
+    ``cand_exec <= t_res`` test never decides anything: backfilling just puts
+    the oldest job that fits onto an idle machine of the other type. The net
+    effect is "run the oldest visible job that has an idle compatible
+    machine", i.e. EASY behaves exactly like a type-aware FIFO here
+    (``tests/test_baselines.py`` checks this decision by decision). The
+    reservation logic only matters once jobs can request several machines.
+
     Limitation with ``runtime_factors``: the reservation time ``t_res`` comes from
     the machines' real remaining times (always exact), but a candidate's runtime
     is compared as the nominal ``job_exec_time`` the policy sees. That is exact
@@ -133,20 +225,6 @@ class EASYBackfillPolicy(BasePolicy):
     """
 
     name = "EASY"
-
-    def __init__(self, env, verbose: bool = False) -> None:
-        super().__init__(env, verbose)
-        present = set(int(t) for t in self.machine_types)
-        self.unplaceable_types = {
-            job_type
-            for job_type, machine_type in PREFERRED_MACHINE.items()
-            if machine_type not in present
-        }
-
-    def _compatible(self, job_type: int, machine_index: int) -> bool:
-        if job_type in self.unplaceable_types:
-            return True
-        return int(self.machine_types[machine_index]) == PREFERRED_MACHINE[job_type]
 
     def _choose(self, obs: dict) -> int:
         jobs = self._visible_jobs(obs)

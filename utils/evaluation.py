@@ -7,6 +7,8 @@ import json
 import math
 from pathlib import Path
 
+from sim_env.constants import MACHINE_CPU, MACHINE_GPU
+
 # Numeric per-episode metrics that evaluate_policy summarizes.
 METRIC_KEYS = (
     "total_reward",
@@ -14,6 +16,8 @@ METRIC_KEYS = (
     "avg_wait",
     "avg_turnaround",
     "avg_slowdown",
+    "cpu_utilization",
+    "gpu_utilization",
     "misallocations",
     "invalid_actions",
     "jobs_total",
@@ -23,6 +27,25 @@ METRIC_KEYS = (
 
 def _mean(values: list[float]) -> float:
     return sum(values) / len(values) if values else 0.0
+
+
+def _utilization(records: list[dict], machine_types, machine_type: int, end_time: int) -> float:
+    """Fraction of the available machine-time that machines of ``machine_type`` were busy.
+
+    busy time of a job = (finish_time, or end_time if still running) - start_time
+    utilization        = total busy time / (end_time * number of such machines)
+
+    Returns 0.0 when the cluster has no machine of that type or no time passed.
+    """
+    n_machines = sum(1 for t in machine_types if int(t) == machine_type)
+    if n_machines == 0 or end_time <= 0:
+        return 0.0
+    busy = sum(
+        (j["finish_time"] if j["finish_time"] is not None else end_time) - j["start_time"]
+        for j in records
+        if j["start_time"] is not None and int(machine_types[j["machine"]]) == machine_type
+    )
+    return busy / (end_time * n_machines)
 
 
 def run_episode(env, policy, seed: int, n_jobs: int | None = None) -> dict:
@@ -38,6 +61,9 @@ def run_episode(env, policy, seed: int, n_jobs: int | None = None) -> dict:
     - ``avg_turnaround``: mean of (finish_time - arrival_time) over finished jobs.
     - ``avg_slowdown``: mean of turnaround / run_time over finished jobs
       (1.0 means the job never waited).
+    - ``cpu_utilization`` / ``gpu_utilization``: fraction of the episode
+      (``makespan`` x number of CPUs / GPUs) during which those machines were
+      running a job, in [0, 1]; 0.0 if the cluster has no machine of that type.
     """
     options = {"n_jobs": n_jobs} if n_jobs is not None else None
     obs, info = env.reset(seed=seed, options=options)
@@ -71,6 +97,8 @@ def run_episode(env, policy, seed: int, n_jobs: int | None = None) -> dict:
         "avg_wait": _mean(waits),
         "avg_turnaround": _mean(turnarounds),
         "avg_slowdown": _mean(slowdowns),
+        "cpu_utilization": _utilization(records, env.machine_types, MACHINE_CPU, end_time),
+        "gpu_utilization": _utilization(records, env.machine_types, MACHINE_GPU, end_time),
         "misallocations": misallocations,
         "invalid_actions": invalid_actions,
         "jobs_total": len(records),
