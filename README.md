@@ -10,6 +10,19 @@ Modern computing systems run a massive number of jobs concurrently on heterogene
 3. **Benchmarking:** Compare the AI agent's performance against traditional heuristics (FIFO, SJF, etc.).
 4. **Strategy Extraction:** Analyze the trained model to extract simple, understandable principles.
 
+## 🧠 MDP Formulation (summary)
+The simulator (`sim_env/cluster_env.py`) is a Gymnasium environment; one `step` is one time unit.
+* **State:** for every machine, busy/idle and remaining time; for the first 10 queued jobs, estimated runtime, type (CPU-heavy / GPU-heavy) and waiting time; plus the true queue length.
+* **Action:** assign one visible job to one machine (`job_index * n_machines + machine_index`) or WAIT. `env.action_masks()` marks the valid actions (ready for `MaskablePPO`).
+* **Reward:** -1 per waiting job per step, +10 per finished job, -5 for a GPU-heavy job on a CPU, -2 for an invalid action.
+
+Full details (dynamics, runtime slowdown factors, job arrivals, scenarios): [`sim_env/README.md`](sim_env/README.md).
+
+## 📊 Dashboard
+![Streamlit dashboard: live cluster state, KPIs and machine cards](docs/images/dashboard.png)
+
+`python run_dashboard.py` runs any baseline step by step on a chosen scenario and compares all policies in a benchmark tab.
+
 ## 📂 Project Structure
 * 📁 `data/`: Real cluster logs and dataset files.
 * 📁 `sim_env/`: The custom simulator code (Environment) modeling the cluster. See [`sim_env/README.md`](sim_env/README.md) for a detailed explanation of the MDP algorithm and `cluster_env.py`.
@@ -18,6 +31,7 @@ Modern computing systems run a massive number of jobs concurrently on heterogene
 * 📁 `notebooks/`: Jupyter Notebooks for data analysis and prototyping.
 * 📁 `utils/`: Helper functions, data parsers, and evaluation metrics (`evaluation.py`: run an episode, `evaluate_policy` over many seeds with mean / std / 95% CI, and CSV/JSON export; `wrappers.py`: `NormalizeObs` observation wrapper; `trace_loader.py`: read a CSV job trace).
 * 📁 `tests/`: `pytest` tests for the policies and metrics.
+* 📁 `docs/images/`: Images used in this README.
 * 📄 `run_baselines.py`: Benchmarks the baselines on the same seeds.
 * 📄 `requirements.txt`: Required Python packages.
 
@@ -36,6 +50,14 @@ python -m pytest                            # run the tests
 python run_dashboard.py                     # launch the interactive Streamlit dashboard (or: streamlit run dashboard/app.py)
 ```
 `run_baselines.py` reports, per policy: total reward, makespan (`sim_time` at the end), average waiting time (time from reset until a job starts), average slowdown (turnaround / runtime; 1.0 = never waited), CPU and GPU utilization (share of the makespan the CPUs / GPUs were running a job), and number of misallocations (GPU-heavy job on a CPU).
+
+## 🗺️ Project Status / Roadmap
+- [x] Gymnasium simulator: heterogeneous CPUs/GPUs, runtime slowdown factors, online arrivals, trace replay, action masking, named scenarios
+- [x] Baselines: FIFO, SJF, type-aware Greedy, SmartGreedy, EASY Backfilling, random lower bound
+- [x] Evaluation framework: waiting time, slowdown, CPU/GPU utilization, 95% CIs, CSV/JSON export, Streamlit dashboard
+- [ ] **Next milestone (in development):** `agents/rl_agent.py`, an RL agent (DQN / MaskablePPO) trained on `ClusterEnv`
+- [ ] Real college-cluster logs in `data/`
+- [ ] Benchmark the agent against the baselines and extract simple scheduling principles
 
 ## 👥 Team & Supervision
 * **Supervisors:** Dr. Zur Luria & Dr. Efraim
