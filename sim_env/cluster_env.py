@@ -294,7 +294,6 @@ class ClusterEnv(gym.Env):
         self.sim_time += 1
         self.episode_steps += 1
 
-        finished = 0
         busy = self._machine_busy.astype(bool)
         self._machine_ttc[busy] -= 1.0
         completed_mask = busy & (self._machine_ttc <= 0.0)
