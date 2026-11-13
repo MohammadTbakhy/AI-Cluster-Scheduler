@@ -25,6 +25,7 @@ def test_run_simulation_all_policies(policy_name: str) -> None:
     """Verify that each policy can be simulated by the dashboard engine without error."""
     result = run_simulation(
         policy_name=policy_name,
+        scenario_name="default",
         seed=42,
         n_cpus=4,
         n_gpus=2,
@@ -37,9 +38,25 @@ def test_run_simulation_all_policies(policy_name: str) -> None:
     assert "sim_time" in result.time_series
 
 
+@pytest.mark.parametrize("scenario", ["default", "realistic", "gpu_bottleneck"])
+def test_run_simulation_scenarios(scenario: str) -> None:
+    """Verify that named scenarios run properly through the dashboard engine."""
+    result = run_simulation(
+        policy_name="EASY Backfilling",
+        scenario_name=scenario,
+        seed=10,
+        n_cpus=4,
+        n_gpus=2,
+    )
+    assert result.total_jobs > 0
+    assert result.makespan > 0
+    assert result.scenario_name == scenario
+
+
 def test_run_all_baselines() -> None:
     """Verify tournament execution of all baseline policies."""
     results = run_all_baselines(
+        scenario_name="default",
         seed=123,
         n_cpus=2,
         n_gpus=1,
@@ -55,6 +72,7 @@ def test_dashboard_components_rendering() -> None:
     """Verify that all HTML and Plotly visual components render properly."""
     result = run_simulation(
         policy_name="EASY Backfilling",
+        scenario_name="default",
         seed=1,
         n_cpus=4,
         n_gpus=2,
