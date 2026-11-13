@@ -337,3 +337,36 @@ def test_reward_weight_signs_are_validated():
     with pytest.raises(ValueError):
         ClusterEnv(misallocation_penalty=3.0)
     ClusterEnv(completion_reward=0.0)  # zero or negative completion reward is allowed
+
+
+# ----- Invalid-action penalty --------------------------------------------------
+
+
+def test_default_invalid_action_penalty_is_the_module_constant():
+    from sim_env.cluster_env import INVALID_ACTION_PENALTY
+
+    assert ClusterEnv().invalid_action_penalty == INVALID_ACTION_PENALTY == -2.0
+
+
+def test_invalid_action_is_penalized_but_wait_is_not():
+    # One CPU and one job with runtime 5: put the job on the CPU first, so the
+    # queue is empty (no wait penalty) and nothing finishes in the next step.
+    env = ClusterEnv(n_cpus=1, n_gpus=0, min_job_time=5, max_job_time=5)
+    env.reset(seed=0, options={"n_jobs": 1})
+    env.step(0)
+    _, reward, _, _, info = env.step(0)  # job 0 no longer exists -> invalid
+    assert info["invalid_action"] and reward == -2.0
+    _, reward, _, _, info = env.step(env.wait_action)  # WAIT is a valid choice
+    assert not info["invalid_action"] and reward == 0.0
+
+
+def test_invalid_action_penalty_is_configurable_and_validated():
+    import pytest
+
+    env = ClusterEnv(n_cpus=1, n_gpus=0, min_job_time=5, max_job_time=5, invalid_action_penalty=0.0)
+    env.reset(seed=0, options={"n_jobs": 1})
+    env.step(0)
+    _, reward, _, _, info = env.step(0)
+    assert info["invalid_action"] and reward == 0.0  # 0.0 turns the penalty off
+    with pytest.raises(ValueError):
+        ClusterEnv(invalid_action_penalty=1.0)

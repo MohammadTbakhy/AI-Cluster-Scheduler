@@ -8,3 +8,4 @@
 * Delay penalty for each job waiting in the queue per time step.
 * Positive reward upon successful job completion.
 * Misallocation penalty (e.g., assigning a GPU-heavy job to a CPU).
+* Small invalid-action penalty (choosing a missing job or a busy machine); `action_masks()` lists the valid actions.

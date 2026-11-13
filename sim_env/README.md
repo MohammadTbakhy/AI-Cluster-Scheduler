@@ -45,7 +45,7 @@ An MDP is the mathematical model for an RL problem:
 | \(S\) | Cluster status plus the first 10 jobs in the queue |
 | \(A\) | Assign a job to a processor, or wait |
 | \(P\) | State transition inside `step()` (time advances, jobs finish) |
-| \(R\) | Waiting penalty + completion reward + misallocation penalty |
+| \(R\) | Waiting penalty + completion reward + misallocation penalty + invalid-action penalty |
 | \(\gamma\) | Discount factor (used later when training an agent, not inside the simulator) |
 
 Markov property: the decision depends only on the current state, not on the full history. So \(S_t\) must contain everything the agent needs: which machines are busy, when they free up, and the attributes of the visible queued jobs.
@@ -102,14 +102,14 @@ job_index     = action // n_machines
 machine_index = action %  n_machines
 ```
 
-An **invalid** action (job does not exist, or the machine is busy) is treated as a no-op: time still advances, but nothing is assigned.
+An **invalid** action (job does not exist, or the machine is busy) assigns nothing and time still advances, plus a small penalty of \(-2\) (`INVALID_ACTION_PENALTY`) so a learning agent stops repeating it. `env.action_masks()` (also `info["action_mask"]`) marks exactly the valid actions, so a masked agent such as `MaskablePPO` from `sb3-contrib` never picks an invalid one.
 
 ### 2.3 Reward \(R_t\)
 
 Computed after the action and the time update:
 
 \[
-R_t = (-1)\times N_{\text{waiting}} \;+\; (+10)\times N_{\text{finished}} \;+\; (-5)\times \mathbf{1}_{\text{GPU-heavy on CPU}}
+R_t = (-1)\times N_{\text{waiting}} \;+\; (+10)\times N_{\text{finished}} \;+\; (-5)\times \mathbf{1}_{\text{GPU-heavy on CPU}} \;+\; (-2)\times \mathbf{1}_{\text{invalid action}}
 \]
 
 | Term | Value | Purpose |
@@ -117,8 +117,9 @@ R_t = (-1)\times N_{\text{waiting}} \;+\; (+10)\times N_{\text{finished}} \;+\; 
 | Delay penalty | \(-1\) per job still in the queue | Reduce waiting time |
 | Completion reward | \(+10\) per job that finishes this step | Encourage finishing work |
 | Misallocation penalty | \(-5\) if a GPU-heavy job is placed on a CPU | Respect heterogeneity |
+| Invalid-action penalty | \(-2\) if the action names a missing job or a busy machine | Stop wasting steps on impossible actions |
 
-The three weights are constructor arguments whose defaults are the values above, so the project's MDP design is unchanged; other values are only for reward-shaping experiments.
+The four weights are constructor arguments whose defaults are the values above; other values are only for reward-shaping experiments.
 
 A good policy fills idle machines, keeps the queue short, and avoids putting GPU-heavy work on CPUs.
 
@@ -158,6 +159,7 @@ Safety against infinite waiting: if the step count exceeds `max_episode_steps` (
 | `WAIT_PENALTY` | -1 | Per waiting job |
 | `COMPLETION_REWARD` | +10 | Per finished job |
 | `MISALLOCATION_PENALTY` | -5 | GPU-heavy on CPU |
+| `INVALID_ACTION_PENALTY` | -2 | Missing job or busy machine |
 
 ### 3.2 `__init__`: building the environment
 
@@ -180,6 +182,7 @@ Default constructor arguments:
 | `wait_penalty` | -1.0 | Reward per job waiting in the queue each step (must be <= 0). Default = `WAIT_PENALTY` |
 | `completion_reward` | 10.0 | Reward per job finished this step. Default = `COMPLETION_REWARD` |
 | `misallocation_penalty` | -5.0 | Reward when a GPU-heavy job is placed on a CPU (must be <= 0). Default = `MISALLOCATION_PENALTY` |
+| `invalid_action_penalty` | -2.0 | Reward when the action is invalid (must be <= 0; 0 turns it off). Default = `INVALID_ACTION_PENALTY` |
 | `job_source` | `None` | A `JobSource` to take jobs from. `None` builds a `SyntheticJobSource` from `n_initial_jobs`, `min_job_time`, `max_job_time`, `arrival_rate`, `max_arrivals` (these five are ignored when a source is given) |
 | `gpu_heavy_prob` | 0.5 | Probability that a random job is GPU-heavy (synthetic jobs only) |
 | `runtime_distribution` | `"uniform"` | `"uniform"` or `"lognormal"` (many short jobs, a few long ones; clipped to `[min_job_time, max_job_time]`) |
@@ -238,7 +241,7 @@ Order of operations matches the MDP:
 
 1. **Action handling**
    - `WAIT`: no assignment
-   - Invalid: missing job or busy machine → `invalid_action=True`, no assignment
+   - Invalid: missing job or busy machine → `invalid_action=True`, no assignment, `INVALID_ACTION_PENALTY` added to the reward
    - Valid: pop the job from `job_queue`, mark the machine busy, set remaining time to `exec_time`
    - GPU-heavy on CPU → `misallocated=True`
 2. **Time progression**: `sim_time += 1`
@@ -383,4 +386,4 @@ Useful `info` fields:
 - The agent sees only the first 10 jobs, but `queue_length` in the observation tells it the true queue size
 - EASY Backfilling compares a candidate's nominal runtime with the reservation time, which is exact in every preset but approximate if a job's *preferred* machine type is given a factor other than 1.0 (see the `EASYBackfillPolicy` docstring)
 - By default runtime is the same on every machine; set `runtime_factors` so a bad placement is physically slower, not only a reward penalty
-- Invalid actions are still a no-op (a lost step); use `action_masks()` to avoid them
+- An invalid action still costs a lost step (plus the \(-2\) penalty); use `action_masks()` to avoid them
