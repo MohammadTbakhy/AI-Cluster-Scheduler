@@ -387,5 +387,6 @@ Useful `info` fields:
 - The heterogeneity penalty is one-directional by default (GPU-heavy on CPU); set `wasted_gpu_penalty` to also penalize CPU-heavy on GPU
 - The agent sees only the first 10 jobs, but `queue_length` in the observation tells it the true queue size
 - EASY Backfilling compares a candidate's nominal runtime with the reservation time, which is exact in every preset but approximate if a job's *preferred* machine type is given a factor other than 1.0 (see the `EASYBackfillPolicy` docstring)
+- Every job needs exactly one machine, so EASY Backfilling's reservation never blocks anything and EASY behaves exactly like a type-aware FIFO (see the `EASYBackfillPolicy` docstring); its backfilling only becomes meaningful once multi-machine jobs are modeled
 - By default runtime is the same on every machine; set `runtime_factors` so a bad placement is physically slower, not only a reward penalty
 - An invalid action still costs a lost step (plus the \(-2\) penalty); use `action_masks()` to avoid them

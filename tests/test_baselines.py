@@ -353,3 +353,41 @@ def test_smart_greedy_beats_greedy_when_gpus_are_the_bottleneck():
     greedy = [run_episode(env, GreedyPolicy(env), seed)["avg_wait"] for seed in SEEDS]
     smart = [run_episode(env, SmartGreedyPolicy(env), seed)["avg_wait"] for seed in SEEDS]
     assert sum(smart) < sum(greedy)
+
+
+# ----- EASY == type-aware FIFO for single-machine jobs ---------------------
+
+
+def _type_aware_fifo_action(policy, obs):
+    """Oldest visible job that has an idle compatible machine, on the first such machine."""
+    for job in policy._visible_jobs(obs):
+        for machine in policy._free_machines(obs):
+            if policy._compatible(int(obs["job_type"][job]), machine):
+                return policy._encode(job, machine)
+    return policy.wait_action
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"n_initial_jobs": 30},
+        {"n_initial_jobs": 5, "arrival_rate": 0.7, "max_arrivals": 30},
+        {"n_initial_jobs": 20, "gpu_heavy_prob": 0.8, "runtime_factors": {(G, MACHINE_CPU): 3.0}},
+        {"n_cpus": 3, "n_gpus": 0},
+    ],
+)
+def test_easy_equals_type_aware_fifo_for_single_machine_jobs(kwargs):
+    # Documented in EASYBackfillPolicy's docstring: with 1-machine jobs the
+    # reservation never blocks anything, so EASY picks the same action as a
+    # type-aware FIFO at every single step.
+    env = ClusterEnv(**kwargs)
+    policy = EASYBackfillPolicy(env)
+    for seed in range(10):
+        obs, _ = env.reset(seed=seed)
+        policy.reset()
+        terminated = truncated = False
+        while not (terminated or truncated):
+            action = policy.select_action(obs)
+            assert action == _type_aware_fifo_action(policy, obs)
+            obs, _, terminated, truncated, _ = env.step(action)

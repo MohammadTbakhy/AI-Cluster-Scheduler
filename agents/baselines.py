@@ -203,6 +203,18 @@ class EASYBackfillPolicy(BasePolicy):
             reservation begins).
     4. If no candidate job can be backfilled, WAIT for a machine to free up.
 
+    Behaviour with single-machine jobs (important for the report): every job
+    in this simulator needs exactly one machine. So whenever *any* machine
+    compatible with HOL is idle, Step 2 already runs HOL there. Step 3 is
+    reached only when every idle machine is of the type HOL does *not* need,
+    so ``not self._compatible(hol_type, machine)`` is always True and the
+    ``cand_exec <= t_res`` test never decides anything: backfilling just puts
+    the oldest job that fits onto an idle machine of the other type. The net
+    effect is "run the oldest visible job that has an idle compatible
+    machine", i.e. EASY behaves exactly like a type-aware FIFO here
+    (``tests/test_baselines.py`` checks this decision by decision). The
+    reservation logic only matters once jobs can request several machines.
+
     Limitation with ``runtime_factors``: the reservation time ``t_res`` comes from
     the machines' real remaining times (always exact), but a candidate's runtime
     is compared as the nominal ``job_exec_time`` the policy sees. That is exact
