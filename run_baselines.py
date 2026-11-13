@@ -95,7 +95,8 @@ def main() -> None:
 
     header = (
         f"{'policy':<11} {'seed':>6} {'reward':>9} {'makespan':>9} "
-        f"{'avg_wait':>9} {'slowdown':>9} {'misalloc':>9} {'invalid':>8} {'done':>5}"
+        f"{'avg_wait':>9} {'slowdown':>9} {'cpu_util':>8} {'gpu_util':>8} "
+        f"{'misalloc':>9} {'invalid':>8} {'done':>5}"
     )
     print(header)
     print("-" * len(header))
@@ -113,6 +114,7 @@ def main() -> None:
                 print(
                     f"{policy.name:<11} {r['seed']:>6} {r['total_reward']:>9.1f} "
                     f"{r['makespan']:>9} {r['avg_wait']:>9.2f} {r['avg_slowdown']:>9.2f} "
+                    f"{r['cpu_utilization']:>8.0%} {r['gpu_utilization']:>8.0%} "
                     f"{r['misallocations']:>9} {r['invalid_actions']:>8} "
                     f"{str(r['terminated']):>5}"
                 )
@@ -124,6 +126,8 @@ def main() -> None:
             f"{sum(r['makespan'] for r in results) / n:>9.1f} "
             f"{sum(r['avg_wait'] for r in results) / n:>9.2f} "
             f"{sum(r['avg_slowdown'] for r in results) / n:>9.2f} "
+            f"{sum(r['cpu_utilization'] for r in results) / n:>8.0%} "
+            f"{sum(r['gpu_utilization'] for r in results) / n:>8.0%} "
             f"{sum(r['misallocations'] for r in results) / n:>9.1f} "
             f"{sum(r['invalid_actions'] for r in results):>8} "
             f"{str(all(r['terminated'] for r in results)):>5}"
@@ -134,6 +138,8 @@ def main() -> None:
                 f"{'':<11} {'+/-95%':>6} {summary['total_reward']['ci95']:>9.1f} "
                 f"{summary['makespan']['ci95']:>9.1f} {summary['avg_wait']['ci95']:>9.2f} "
                 f"{summary['avg_slowdown']['ci95']:>9.2f} "
+                f"{summary['cpu_utilization']['ci95']:>8.0%} "
+                f"{summary['gpu_utilization']['ci95']:>8.0%} "
                 f"{summary['misallocations']['ci95']:>9.1f}"
             )
 

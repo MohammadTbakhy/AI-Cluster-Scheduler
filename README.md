@@ -35,7 +35,7 @@ python run_baselines.py --gpu-heavy-on-cpu-factor 3                      # GPU-h
 python -m pytest                            # run the tests
 python run_dashboard.py                     # launch the interactive Streamlit dashboard (or: streamlit run dashboard/app.py)
 ```
-`run_baselines.py` reports, per policy: total reward, makespan (`sim_time` at the end), average waiting time (time from reset until a job starts), average slowdown (turnaround / runtime; 1.0 = never waited), and number of misallocations (GPU-heavy job on a CPU).
+`run_baselines.py` reports, per policy: total reward, makespan (`sim_time` at the end), average waiting time (time from reset until a job starts), average slowdown (turnaround / runtime; 1.0 = never waited), CPU and GPU utilization (share of the makespan the CPUs / GPUs were running a job), and number of misallocations (GPU-heavy job on a CPU).
 
 ## 👥 Team & Supervision
 * **Supervisors:** Dr. Zur Luria & Dr. Efraim
