@@ -402,6 +402,16 @@ class ClusterEnv(gym.Env):
         for spec in self.job_source.arrivals(self.np_random, self.sim_time):
             self.job_queue.append(self._new_job(spec))
 
+    @property
+    def total_arrived_jobs(self) -> int:
+        """Number of jobs that have entered the system so far this episode.
+
+        Counts the initial queue plus every job that arrived later (waiting,
+        running or finished). It is read from the per-job records, so it can
+        never disagree with ``job_records()``.
+        """
+        return len(self._all_jobs)
+
     def job_records(self) -> list[dict]:
         """Copies of the records of every job created so far, ordered by job id.
 
@@ -446,6 +456,7 @@ class ClusterEnv(gym.Env):
             "sim_time": self.sim_time,
             "queue_length": len(self.job_queue),
             "jobs_completed": self.jobs_completed,
+            "total_arrived_jobs": self.total_arrived_jobs,
             "action_mask": self.action_masks(),
         }
 

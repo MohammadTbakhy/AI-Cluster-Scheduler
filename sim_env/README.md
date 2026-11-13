@@ -268,6 +268,7 @@ If a job with runtime 1 is assigned, time then advances by 1 immediately, so tha
 | `_add_arrivals` | Add the jobs the job source says arrive now (Poisson arrivals or trace jobs) |
 | `_runtime` | Actual runtime = `ceil(exec_time * factor)`, at least 1 |
 | `job_records` | Copies of all per-job records (for evaluation only) |
+| `total_arrived_jobs` | Property: number of jobs that entered the system so far (= `len(job_records())`) |
 | `render` | Print a snapshot when `render_mode="human"` |
 
 Each queued job is a dict:
@@ -364,6 +365,7 @@ Useful `info` fields:
 - `action_mask` (bool array over all actions, also from `env.action_masks()`)
 - `jobs_finished_this_step`
 - `queue_length`, `jobs_completed`, `sim_time`
+- `total_arrived_jobs`: jobs that entered the system so far (initial queue + later arrivals), also `env.total_arrived_jobs`
 
 ---
 

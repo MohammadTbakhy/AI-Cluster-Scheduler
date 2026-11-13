@@ -370,3 +370,25 @@ def test_invalid_action_penalty_is_configurable_and_validated():
     assert info["invalid_action"] and reward == 0.0  # 0.0 turns the penalty off
     with pytest.raises(ValueError):
         ClusterEnv(invalid_action_penalty=1.0)
+
+
+# ----- total_arrived_jobs ------------------------------------------------------
+
+
+def test_total_arrived_jobs_counts_initial_jobs_at_reset():
+    env = ClusterEnv()
+    _, info = env.reset(seed=0, options={"n_jobs": 7})
+    assert info["total_arrived_jobs"] == env.total_arrived_jobs == 7
+
+
+def test_total_arrived_jobs_includes_jobs_that_arrive_later():
+    env = ClusterEnv(n_initial_jobs=3, arrival_rate=1.0, max_arrivals=12)
+    env.reset(seed=1)
+    env.action_space.seed(1)  # reproducible random actions
+    terminated = truncated = False
+    while not (terminated or truncated):
+        _, _, terminated, truncated, info = env.step(env.action_space.sample())
+        # Every job that entered is waiting, running or finished.
+        running = int(env._machine_busy.sum())
+        assert info["total_arrived_jobs"] == info["queue_length"] + running + info["jobs_completed"]
+    assert info["total_arrived_jobs"] == 3 + 12 == len(env.job_records())
