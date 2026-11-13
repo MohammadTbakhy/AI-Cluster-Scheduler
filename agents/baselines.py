@@ -1,4 +1,5 @@
-"""Baseline scheduling policies: FIFO, SJF, Greedy, EASY Backfilling and a random one.
+"""Baseline scheduling policies: FIFO, SJF, Greedy, SmartGreedy, EASY Backfilling
+and a random one.
 
 All of them only choose among visible jobs and idle machines, so any
 assignment they return is valid. FIFO and SJF are work-conserving: they
@@ -8,9 +9,12 @@ lower bound a learned agent must clearly beat.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from agents.base_policy import BasePolicy
+from sim_env.constants import JOB_TYPE_GPU_HEAVY, MACHINE_CPU, MACHINE_GPU
 
 
 class FIFOPolicy(BasePolicy):
@@ -71,13 +75,98 @@ class GreedyPolicy(BasePolicy):
         if not machines:
             return self._wait("no idle machine")
 
+        pair = self._shortest_matching_pair(obs, jobs, machines)
+        if pair is not None:
+            return self._assign(obs, *pair)
+        return self._wait("no idle machine matches any visible job type")
+
+    def _shortest_matching_pair(
+        self, obs: dict, jobs: list[int], machines: list[int]
+    ) -> tuple[int, int] | None:
+        """Rules 1-2: (job, machine) of the shortest job with a matching idle machine."""
         # Scan jobs from shortest to longest; sorted() is stable, so equal
         # exec times keep queue order (oldest first).
         for job in sorted(jobs, key=lambda j: obs["job_exec_time"][j]):
             job_type = int(obs["job_type"][job])
             for machine in machines:
                 if self._compatible(job_type, machine):
-                    return self._assign(obs, job, machine)
+                    return job, machine
+        return None
+
+
+class SmartGreedyPolicy(GreedyPolicy):
+    """Cost-aware Greedy: may run a GPU-heavy job on an idle CPU when that is faster.
+
+    Rules, applied at every step:
+    1. Exactly like ``GreedyPolicy``: if some visible job has an idle machine of
+       its preferred type, run the shortest such job there.
+    2. Otherwise (fallback), all GPUs are busy. For every visible GPU-heavy job,
+       shortest first, compare two finish times measured from now:
+       - run now on an idle CPU:  ``cpu_runtime = ceil(exec * cpu_factor)``
+       - wait for the first GPU:  ``min_gpu_ttc + gpu_runtime``
+         where ``gpu_runtime = ceil(exec * gpu_factor)``
+       Put the job on the lowest-index idle CPU if the CPU finishes it strictly
+       sooner, i.e. if the wait for a GPU is longer than the extra time the
+       slowdown costs (``min_gpu_ttc > cpu_runtime - gpu_runtime``).
+    3. If no job passes the test, WAIT.
+
+    ``cpu_factor`` / ``gpu_factor`` are the env's ``runtime_factors`` for a
+    GPU-heavy job on a CPU / GPU (static cluster configuration, read once).
+    With the default factor 1.0 there is no slowdown, so a GPU-heavy job takes
+    any idle CPU whenever all GPUs are busy; with factor 3.0 (scenarios
+    ``slow_misallocation`` and ``realistic``) only short jobs facing a long
+    GPU wait do. The policy optimizes finish time, not reward, so it ignores
+    the misallocation penalty. ``min_gpu_ttc`` ignores other GPU-heavy jobs
+    that may queue for the same GPU, so the estimated wait is optimistic and
+    the rule errs on the side of waiting for the GPU.
+    """
+
+    name = "SmartGreedy"
+
+    def __init__(self, env, verbose: bool = False) -> None:
+        super().__init__(env, verbose)
+        self.cpu_factor = float(env.runtime_factors[(JOB_TYPE_GPU_HEAVY, MACHINE_CPU)])
+        self.gpu_factor = float(env.runtime_factors[(JOB_TYPE_GPU_HEAVY, MACHINE_GPU)])
+        self.gpu_indices = [
+            m for m in range(self.n_machines) if self.machine_types[m] == MACHINE_GPU
+        ]
+
+    @staticmethod
+    def _runtime(exec_time: float, factor: float) -> int:
+        """Same rounding as the simulator: ceil(exec * factor), at least 1 step."""
+        return max(1, math.ceil(exec_time * factor - 1e-9))
+
+    def _choose(self, obs: dict) -> int:
+        jobs = self._visible_jobs(obs)
+        machines = self._free_machines(obs)
+        if not jobs:
+            return self._wait("queue is empty")
+        if not machines:
+            return self._wait("no idle machine")
+
+        # Rule 1: plain Greedy.
+        pair = self._shortest_matching_pair(obs, jobs, machines)
+        if pair is not None:
+            return self._assign(obs, *pair)
+
+        # Rule 2: fallback of a GPU-heavy job onto an idle CPU.
+        idle_cpus = [m for m in machines if self.machine_types[m] == MACHINE_CPU]
+        gpu_jobs = [j for j in jobs if int(obs["job_type"][j]) == JOB_TYPE_GPU_HEAVY]
+        if idle_cpus and gpu_jobs and self.gpu_indices:
+            min_gpu_ttc = min(float(obs["machine_time_to_completion"][g]) for g in self.gpu_indices)
+            for job in sorted(gpu_jobs, key=lambda j: obs["job_exec_time"][j]):
+                exec_time = float(obs["job_exec_time"][job])
+                cpu_finish = self._runtime(exec_time, self.cpu_factor)
+                gpu_finish = min_gpu_ttc + self._runtime(exec_time, self.gpu_factor)
+                if cpu_finish < gpu_finish:
+                    self._log(
+                        f"[Fallback] job {job} finishes at +{cpu_finish} on a CPU vs "
+                        f"+{gpu_finish:g} waiting for a GPU (min_gpu_ttc={min_gpu_ttc:g})"
+                    )
+                    return self._assign(obs, job, idle_cpus[0])
+            return self._wait(
+                f"waiting for a GPU is faster than the CPU slowdown (min_gpu_ttc={min_gpu_ttc:g})"
+            )
         return self._wait("no idle machine matches any visible job type")
 
 

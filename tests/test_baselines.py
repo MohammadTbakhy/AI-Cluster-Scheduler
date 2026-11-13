@@ -1,18 +1,19 @@
-"""Tests for the FIFO, SJF, Greedy, and EASY Backfilling baseline policies."""
+"""Tests for the FIFO, SJF, Greedy, SmartGreedy and EASY Backfilling baseline policies."""
 
 import numpy as np
 import pytest
 
-from agents import EASYBackfillPolicy, FIFOPolicy, GreedyPolicy, SJFPolicy
+from agents import EASYBackfillPolicy, FIFOPolicy, GreedyPolicy, SJFPolicy, SmartGreedyPolicy
 from sim_env.cluster_env import (
     JOB_TYPE_CPU_HEAVY as C,
     JOB_TYPE_GPU_HEAVY as G,
+    MACHINE_CPU,
     MAX_QUEUE_OBSERVE,
     ClusterEnv,
 )
 from utils.evaluation import run_episode
 
-ALL_POLICIES = [FIFOPolicy, SJFPolicy, GreedyPolicy, EASYBackfillPolicy]
+ALL_POLICIES = [FIFOPolicy, SJFPolicy, GreedyPolicy, SmartGreedyPolicy, EASYBackfillPolicy]
 SEEDS = range(20)
 
 
@@ -232,3 +233,86 @@ def test_job_type_without_its_machine_type_is_compatible_with_any_machine():
     policy = EASYBackfillPolicy(env)
     assert policy.unplaceable_types == {G}
     assert policy._compatible(G, 0) and policy._compatible(G, 1)
+
+
+# ----- SmartGreedy (cost-aware fallback) -------------------------------------
+
+
+@pytest.fixture
+def slow_env():
+    # GPU-heavy jobs run 3x slower on a CPU; machines 0-3 CPUs, 4-5 GPUs.
+    return ClusterEnv(runtime_factors={(G, MACHINE_CPU): 3.0})
+
+
+def test_smart_greedy_reads_the_slowdown_from_the_env(slow_env):
+    policy = SmartGreedyPolicy(slow_env)
+    assert (policy.cpu_factor, policy.gpu_factor) == (3.0, 1.0)
+    assert policy.gpu_indices == [4, 5]
+
+
+def test_smart_greedy_behaves_like_greedy_when_a_matching_pair_exists(slow_env):
+    # CPU-heavy job 1 fits idle CPU 0, so no fallback is considered.
+    obs = make_obs([0, 1, 1, 1, 1, 1], [(G, 1), (C, 6)], ttc=[0, 5, 5, 5, 20, 20])
+    action = SmartGreedyPolicy(slow_env).select_action(obs)
+    assert action == GreedyPolicy(slow_env).select_action(obs)
+    assert slow_env.decode_action(action) == (1, 0)
+
+
+def test_smart_greedy_uses_cpu_when_gpu_wait_is_longer_than_slowdown(slow_env):
+    # GPUs free in 10 steps. Job exec 2: CPU finishes at +6, GPU at +10+2=12.
+    obs = make_obs([1, 0, 0, 0, 1, 1], [(G, 2)], ttc=[4, 0, 0, 0, 10, 15])
+    assert slow_env.decode_action(SmartGreedyPolicy(slow_env).select_action(obs)) == (0, 1)
+    assert GreedyPolicy(slow_env).select_action(obs) == slow_env.wait_action
+
+
+def test_smart_greedy_waits_when_gpu_frees_up_soon(slow_env):
+    # GPU free in 3 steps. Job exec 4: CPU +12 vs GPU +3+4=7 -> wait.
+    obs = make_obs([0, 0, 0, 0, 1, 1], [(G, 4)], ttc=[0, 0, 0, 0, 3, 9])
+    assert SmartGreedyPolicy(slow_env).select_action(obs) == slow_env.wait_action
+
+
+def test_smart_greedy_waits_on_a_tie(slow_env):
+    # Job exec 3: CPU +9 vs GPU +6+3=9 -> equal, keep the CPU free and wait.
+    obs = make_obs([0, 0, 0, 0, 1, 1], [(G, 3)], ttc=[0, 0, 0, 0, 6, 8])
+    assert SmartGreedyPolicy(slow_env).select_action(obs) == slow_env.wait_action
+
+
+def test_smart_greedy_falls_back_with_the_shortest_gpu_job(slow_env):
+    # Exec 8: CPU +24 vs GPU +20 (no); exec 1: CPU +3 vs GPU +13 (yes).
+    obs = make_obs([0, 0, 0, 0, 1, 1], [(G, 8), (G, 1)], ttc=[0, 0, 0, 0, 12, 14])
+    assert slow_env.decode_action(SmartGreedyPolicy(slow_env).select_action(obs)) == (1, 0)
+
+
+def test_smart_greedy_without_slowdown_takes_any_idle_cpu(env):
+    # Factor 1.0: the CPU is never slower, so waiting for a GPU never pays off.
+    obs = make_obs([0, 0, 0, 0, 1, 1], [(G, 5)], ttc=[0, 0, 0, 0, 1, 1])
+    assert env.decode_action(SmartGreedyPolicy(env).select_action(obs)) == (0, 0)
+
+
+def test_smart_greedy_finishes_on_cpu_only_and_gpu_only_clusters():
+    for n_cpus, n_gpus in ((2, 0), (0, 2)):
+        env = ClusterEnv(n_cpus=n_cpus, n_gpus=n_gpus)
+        result = run_episode(env, SmartGreedyPolicy(env), seed=0)
+        assert result["terminated"] and result["invalid_actions"] == 0
+
+
+def test_smart_greedy_misallocates_only_when_it_finishes_the_job_sooner(slow_env):
+    # Over whole episodes, every GPU-heavy job SmartGreedy put on a CPU must
+    # have finished earlier than if it had waited for the first free GPU.
+    policy = SmartGreedyPolicy(slow_env)
+    checked = 0
+    for seed in SEEDS:
+        obs, _ = slow_env.reset(seed=seed, options={"n_jobs": 30})
+        policy.reset()
+        terminated = truncated = False
+        while not (terminated or truncated):
+            action = policy.select_action(obs)
+            job, machine = slow_env.decode_action(action)
+            if job is not None and obs["job_type"][job] == G and machine < 4:
+                exec_time = float(obs["job_exec_time"][job])
+                gpu_wait = min(obs["machine_time_to_completion"][4:])
+                assert np.ceil(exec_time * 3.0) < gpu_wait + exec_time
+                checked += 1
+            obs, _, terminated, truncated, _ = slow_env.step(action)
+        assert terminated
+    assert checked > 0  # the fallback was actually exercised
