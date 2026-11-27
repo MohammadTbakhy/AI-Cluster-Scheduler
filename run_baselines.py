@@ -7,6 +7,7 @@ Usage (from the repository root):
     python run_baselines.py --scenario realistic                   # a named preset
     python run_baselines.py --list-scenarios
     python run_baselines.py --with-random --ci --out results.csv   # lower bound, CIs, export
+    python run_baselines.py --rl-model models/maskable_ppo_scheduler.zip  # include trained RL agent
     python run_baselines.py --arrival-rate 0.7 --max-arrivals 20   # online arrivals
     python run_baselines.py --gpu-heavy-on-cpu-factor 3            # misallocation is slow
 """
@@ -14,15 +15,18 @@ Usage (from the repository root):
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 from agents import (
     EASYBackfillPolicy,
     FIFOPolicy,
     GreedyPolicy,
     RandomValidPolicy,
+    RLAgentPolicy,
     SJFPolicy,
     SmartGreedyPolicy,
 )
+from agents.rl_agent import DEFAULT_MODEL_PATH
 from sim_env.cluster_env import ClusterEnv
 from sim_env.constants import JOB_TYPE_GPU_HEAVY, MACHINE_CPU
 from sim_env.scenarios import SCENARIOS, scenario_kwargs
@@ -52,6 +56,8 @@ def parse_args() -> argparse.Namespace:
                         help="reward (<= 0) for a CPU-heavy job placed on a GPU")
     parser.add_argument("--with-random", action="store_true",
                         help="also run the random-valid lower-bound policy")
+    parser.add_argument("--rl-model", type=str, default=None, metavar="FILE",
+                        help=f"path to a trained MaskablePPO model (auto-included if {DEFAULT_MODEL_PATH} exists)")
     parser.add_argument("--ci", action="store_true",
                         help="print mean +/- 95%% confidence half-width under each policy")
     parser.add_argument("--out", metavar="FILE",
@@ -80,6 +86,23 @@ def build_env(args: argparse.Namespace) -> ClusterEnv:
     return ClusterEnv(**kwargs)
 
 
+def resolve_rl_model_path(
+    rl_model_arg: str | None,
+    default_path: Path = DEFAULT_MODEL_PATH,
+) -> Path | None:
+    """Return the RL model path to benchmark, or None if unavailable.
+
+    If ``rl_model_arg`` is explicitly provided, it must exist on disk.
+    Otherwise, the default model path is included automatically when present.
+    """
+    if rl_model_arg is not None:
+        path = Path(rl_model_arg)
+        if not path.is_file():
+            raise FileNotFoundError(f"RL model file not found: {path}")
+        return path
+    return default_path if default_path.is_file() else None
+
+
 def main() -> None:
     args = parse_args()
     if args.list_scenarios:
@@ -101,10 +124,16 @@ def main() -> None:
     print(header)
     print("-" * len(header))
 
-    policies = POLICIES + ([RandomValidPolicy] if args.with_random else [])
+    policy_classes = POLICIES + ([RandomValidPolicy] if args.with_random else [])
+    policy_instances = [policy_cls(env, verbose=args.verbose) for policy_cls in policy_classes]
+    rl_model_path = resolve_rl_model_path(args.rl_model)
+    if rl_model_path is not None:
+        policy_instances.append(
+            RLAgentPolicy(env, model_path=rl_model_path, verbose=args.verbose)
+        )
+
     evaluations = []
-    for policy_cls in policies:
-        policy = policy_cls(env, verbose=args.verbose)
+    for policy in policy_instances:
         evaluation = evaluate_policy(env, policy, args.seeds)
         evaluations.append(evaluation)
         results = evaluation["episodes"]

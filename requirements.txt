@@ -3,3 +3,6 @@ numpy
 pytest
 streamlit>=1.30.0
 plotly>=5.18.0
+torch
+stable-baselines3
+sb3-contrib

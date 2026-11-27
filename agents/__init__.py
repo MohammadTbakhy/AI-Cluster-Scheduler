@@ -9,6 +9,7 @@ from agents.baselines import (
     SJFPolicy,
     SmartGreedyPolicy,
 )
+from agents.rl_agent import RLAgentPolicy
 
 __all__ = [
     "BasePolicy",
@@ -18,4 +19,5 @@ __all__ = [
     "SmartGreedyPolicy",
     "EASYBackfillPolicy",
     "RandomValidPolicy",
+    "RLAgentPolicy",
 ]

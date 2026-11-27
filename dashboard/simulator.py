@@ -8,6 +8,8 @@ performance metrics using exact per-job records.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import partial
+from pathlib import Path
 from typing import Dict, List, Optional
 
 from agents.baselines import (
@@ -18,6 +20,7 @@ from agents.baselines import (
     SJFPolicy,
     SmartGreedyPolicy,
 )
+from agents.rl_agent import DEFAULT_MODEL_PATH, RLAgentPolicy
 from sim_env.cluster_env import (
     JOB_TYPE_CPU_HEAVY,
     JOB_TYPE_EMPTY,
@@ -27,6 +30,9 @@ from sim_env.cluster_env import (
     MAX_QUEUE_OBSERVE,
 )
 from sim_env.scenarios import make_env
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+RL_POLICY_LABEL = "RL Agent (MaskablePPO)"
 
 JOB_TYPE_NAMES = {
     JOB_TYPE_EMPTY: "Empty",
@@ -39,7 +45,7 @@ MACHINE_TYPE_NAMES = {
     MACHINE_GPU: "GPU",
 }
 
-AVAILABLE_POLICIES = {
+BASE_POLICIES = {
     "EASY Backfilling": EASYBackfillPolicy,
     "Type-Aware Greedy": GreedyPolicy,
     "Smart Greedy (cost-aware)": SmartGreedyPolicy,
@@ -47,6 +53,30 @@ AVAILABLE_POLICIES = {
     "FIFO (First In First Out)": FIFOPolicy,
     "Random Valid Policy": RandomValidPolicy,
 }
+
+
+def _resolve_model_path(model_path: str | Path = DEFAULT_MODEL_PATH) -> Optional[Path]:
+    """Locate the trained RL model file relative to CWD or repository root."""
+    candidate = Path(model_path)
+    if candidate.is_file():
+        return candidate
+    if not candidate.is_absolute():
+        root_candidate = PROJECT_ROOT / candidate
+        if root_candidate.is_file():
+            return root_candidate
+    return None
+
+
+def get_available_policies(model_path: str | Path = DEFAULT_MODEL_PATH) -> dict:
+    """Return available policies, including MaskablePPO when a trained model exists."""
+    policies = dict(BASE_POLICIES)
+    resolved = _resolve_model_path(model_path)
+    if resolved is not None:
+        policies[RL_POLICY_LABEL] = partial(RLAgentPolicy, model_path=resolved)
+    return policies
+
+
+AVAILABLE_POLICIES = get_available_policies()
 
 
 @dataclass
