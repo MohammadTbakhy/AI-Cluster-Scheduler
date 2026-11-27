@@ -146,9 +146,32 @@ def test_dashboard_available_policies_includes_rl_only_when_model_exists(tmp_pat
 def test_train_rl_parse_args_defaults():
     args = train_rl.parse_args([])
     assert args.scenario == "realistic"
-    assert args.timesteps == 100_000
+    assert args.timesteps == 500_000
     assert args.seed == 42
+    assert args.net_arch == "128,128"
+    assert args.gamma == pytest.approx(0.995)
+    assert args.lr == pytest.approx(3e-4)
+    assert args.ent_coef == pytest.approx(0.01)
+    assert args.eval_freq == 25_000
     assert Path(args.save_path) == DEFAULT_MODEL_PATH
+
+
+def test_parse_net_arch_and_linear_lr_schedule():
+    assert train_rl.parse_net_arch("128,128") == {"pi": [128, 128], "vf": [128, 128]}
+    assert train_rl.parse_net_arch("256, 64") == {"pi": [256, 64], "vf": [256, 64]}
+    with pytest.raises(ValueError):
+        train_rl.parse_net_arch("")
+    with pytest.raises(ValueError):
+        train_rl.parse_net_arch("128,0")
+
+    sched = train_rl.linear_lr_schedule(3e-4, min_lr=1e-5)
+    assert sched(1.0) == pytest.approx(3e-4)
+    assert sched(0.5) == pytest.approx(1.55e-4)
+    assert sched(0.0) == pytest.approx(1e-5)
+
+    fit_seeds, val_seeds = train_rl.split_train_val_seeds(list(range(100)))
+    assert len(fit_seeds) == 80 and len(val_seeds) == 20
+    assert set(fit_seeds).isdisjoint(val_seeds)
 
 
 def test_seed_pool_wrapper_uses_only_train_seeds_reproducibly():
@@ -166,30 +189,44 @@ def test_seed_pool_wrapper_uses_only_train_seeds_reproducibly():
 # ----- End-to-end MaskablePPO integration tests (requires sb3-contrib) --------
 
 
-@pytest.fixture
-def trained_dummy_model_path(tmp_path) -> Path:
-    """Train a tiny 100-step MaskablePPO model in tmp_path for integration testing."""
+@pytest.fixture(scope="module")
+def trained_dummy_model_path(tmp_path_factory) -> Path:
+    """Train a tiny 100-step MaskablePPO model with upgraded kwargs & eval callback."""
     sb3_contrib = pytest.importorskip("sb3_contrib")
     MaskablePPO = sb3_contrib.MaskablePPO
+
+    tmp_dir = tmp_path_factory.mktemp("rl_model")
+    model_path = tmp_dir / "dummy_maskable_ppo.zip"
 
     train_env = train_rl.build_training_env(
         scenario="default",
         train_seeds=[0, 1, 2],
         seed=42,
     )
+    val_env = make_env("default")
+    callback = train_rl.make_best_model_callback(
+        eval_env=val_env,
+        val_seeds=[3],
+        save_path=model_path,
+        eval_freq=64,
+        verbose=0,
+    )
     model = MaskablePPO(
         "MultiInputPolicy",
         train_env,
+        learning_rate=train_rl.linear_lr_schedule(3e-4, min_lr=1e-5),
+        gamma=0.995,
+        ent_coef=0.01,
+        policy_kwargs={"net_arch": train_rl.parse_net_arch("128,128")},
         n_steps=64,
         batch_size=32,
         n_epochs=1,
         verbose=0,
         seed=42,
     )
-    model.learn(total_timesteps=100)
-
-    model_path = tmp_path / "dummy_maskable_ppo.zip"
-    model.save(model_path)
+    model.learn(total_timesteps=100, callback=callback)
+    assert callback.saved_best is True
+    assert model_path.is_file()
     return model_path
 
 

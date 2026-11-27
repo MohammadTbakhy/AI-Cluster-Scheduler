@@ -2,7 +2,8 @@
 
 Usage (from the repository root):
     python train_rl.py
-    python train_rl.py --scenario realistic --timesteps 100000 --seed 42
+    python train_rl.py --scenario realistic --timesteps 500000 --seed 42
+    python train_rl.py --scenario realistic --timesteps 500000 --net-arch 128,128 --gamma 0.995 --lr 3e-4 --ent-coef 0.01
     python train_rl.py --scenario default --timesteps 50000 --save-path models/ppo_default.zip
 """
 
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from typing import Callable
 
 import gymnasium as gym
 import numpy as np
@@ -19,6 +21,14 @@ from agents.rl_agent import DEFAULT_MODEL_PATH
 from sim_env.scenarios import SCENARIOS, make_env, split_seeds
 from utils.evaluation import evaluate_policy
 from utils.wrappers import NormalizeObs
+
+DEFAULT_TIMESTEPS = 500_000
+DEFAULT_NET_ARCH = "128,128"
+DEFAULT_GAMMA = 0.995
+DEFAULT_LR = 3e-4
+DEFAULT_MIN_LR = 1e-5
+DEFAULT_ENT_COEF = 0.01
+DEFAULT_EVAL_FREQ = 25_000
 
 
 class SeedPoolWrapper(gym.Wrapper):
@@ -49,6 +59,54 @@ def mask_fn(env: gym.Env) -> np.ndarray:
     return env.unwrapped.action_masks()
 
 
+def parse_net_arch(spec: str) -> dict[str, list[int]]:
+    """Parse a comma-separated MLP architecture string into SB3 ``net_arch`` dict."""
+    parts = [part.strip() for part in spec.split(",") if part.strip()]
+    if not parts:
+        raise ValueError("--net-arch must contain at least one positive integer layer width.")
+    layers = [int(part) for part in parts]
+    if any(width <= 0 for width in layers):
+        raise ValueError("All layer widths in --net-arch must be positive integers.")
+    return {"pi": list(layers), "vf": list(layers)}
+
+
+def linear_lr_schedule(
+    initial_lr: float,
+    min_lr: float = DEFAULT_MIN_LR,
+) -> Callable[[float], float]:
+    """Return an SB3 schedule decaying linearly from ``initial_lr`` to ``min_lr``.
+
+    SB3 passes ``progress_remaining`` from 1.0 (start) down to 0.0 (end).
+    """
+    if initial_lr <= 0 or min_lr < 0:
+        raise ValueError("initial_lr must be > 0 and min_lr must be >= 0.")
+    if min_lr > initial_lr:
+        raise ValueError("min_lr must be <= initial_lr.")
+
+    def _schedule(progress_remaining: float) -> float:
+        return min_lr + float(progress_remaining) * (initial_lr - min_lr)
+
+    return _schedule
+
+
+def split_train_val_seeds(
+    train_seeds: list[int],
+    n_val_seeds: int = 20,
+) -> tuple[list[int], list[int]]:
+    """Carve a fixed validation subset out of ``train_seeds`` without touching ``test_seeds``.
+
+    When ``train_seeds`` has enough entries, the trailing ``n_val_seeds`` are held
+    out exclusively for periodic best-model checkpointing; otherwise all seeds
+    are reused for validation.
+    """
+    if not train_seeds:
+        raise ValueError("train_seeds must not be empty.")
+    val_count = min(n_val_seeds, len(train_seeds) // 5)
+    if val_count < 1:
+        return list(train_seeds), list(train_seeds)
+    return list(train_seeds[:-val_count]), list(train_seeds[-val_count:])
+
+
 def build_training_env(
     scenario: str,
     train_seeds: list[int],
@@ -72,6 +130,65 @@ def build_training_env(
     return env
 
 
+def make_best_model_callback(
+    eval_env: gym.Env,
+    val_seeds: list[int],
+    save_path: Path,
+    eval_freq: int = DEFAULT_EVAL_FREQ,
+    verbose: int = 1,
+):
+    """Build a callback that evaluates with action masks every ``eval_freq`` steps
+    and saves the highest-reward checkpoint directly to ``save_path``.
+    """
+    from stable_baselines3.common.callbacks import BaseCallback
+
+    class BestModelEvalCallback(BaseCallback):
+        def __init__(self) -> None:
+            super().__init__(verbose=verbose)
+            self.eval_env = eval_env
+            self.val_seeds = list(val_seeds)
+            self.save_path = Path(save_path)
+            self.eval_freq = max(1, int(eval_freq))
+            self.best_mean_reward = -float("inf")
+            self.best_step = 0
+            self.saved_best = False
+            self._next_eval_step = self.eval_freq
+
+        def _evaluate_and_checkpoint(self) -> None:
+            policy = RLAgentPolicy(self.eval_env, model=self.model)
+            result = evaluate_policy(self.eval_env, policy, self.val_seeds)
+            summary = result["summary"]
+            mean_reward = float(summary["total_reward"]["mean"])
+            mean_wait = float(summary["avg_wait"]["mean"])
+            mean_misalloc = float(summary["misallocations"]["mean"])
+            mean_makespan = float(summary["makespan"]["mean"])
+
+            improved = mean_reward > self.best_mean_reward
+            if improved:
+                self.best_mean_reward = mean_reward
+                self.best_step = int(self.num_timesteps)
+                self.save_path.parent.mkdir(parents=True, exist_ok=True)
+                self.model.save(self.save_path)
+                self.saved_best = True
+
+            if self.verbose > 0:
+                tag = " [NEW BEST -> saved]" if improved else ""
+                print(
+                    f"[Eval @ {self.num_timesteps:>7} steps] "
+                    f"val_reward={mean_reward:>7.1f}  makespan={mean_makespan:>5.1f}  "
+                    f"avg_wait={mean_wait:>5.2f}  misalloc={mean_misalloc:>4.1f}{tag}"
+                )
+
+        def _on_step(self) -> bool:
+            if self.num_timesteps >= self._next_eval_step:
+                self._evaluate_and_checkpoint()
+                while self._next_eval_step <= self.num_timesteps:
+                    self._next_eval_step += self.eval_freq
+            return True
+
+    return BestModelEvalCallback()
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -83,8 +200,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--timesteps",
         type=int,
-        default=100_000,
-        help="total environment steps for MaskablePPO training (default: 100000)",
+        default=DEFAULT_TIMESTEPS,
+        help=f"total environment steps for MaskablePPO training (default: {DEFAULT_TIMESTEPS})",
     )
     parser.add_argument(
         "--seed",
@@ -96,7 +213,37 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--save-path",
         type=str,
         default=str(DEFAULT_MODEL_PATH),
-        help=f"destination path for the saved model (default: {DEFAULT_MODEL_PATH})",
+        help=f"destination path for the best saved model (default: {DEFAULT_MODEL_PATH})",
+    )
+    parser.add_argument(
+        "--net-arch",
+        type=str,
+        default=DEFAULT_NET_ARCH,
+        help=f"comma-separated MLP hidden layer sizes for pi and vf (default: {DEFAULT_NET_ARCH})",
+    )
+    parser.add_argument(
+        "--gamma",
+        type=float,
+        default=DEFAULT_GAMMA,
+        help=f"discount factor for future rewards/penalties (default: {DEFAULT_GAMMA})",
+    )
+    parser.add_argument(
+        "--lr",
+        type=float,
+        default=DEFAULT_LR,
+        help=f"initial learning rate, decaying linearly to {DEFAULT_MIN_LR:g} (default: {DEFAULT_LR:g})",
+    )
+    parser.add_argument(
+        "--ent-coef",
+        type=float,
+        default=DEFAULT_ENT_COEF,
+        help=f"entropy bonus coefficient for exploration (default: {DEFAULT_ENT_COEF})",
+    )
+    parser.add_argument(
+        "--eval-freq",
+        type=int,
+        default=DEFAULT_EVAL_FREQ,
+        help=f"steps between validation evaluations for best-model checkpointing (default: {DEFAULT_EVAL_FREQ})",
     )
     parser.add_argument(
         "--n-train-seeds",
@@ -160,34 +307,60 @@ def main(argv: list[str] | None = None) -> None:
         n_train=args.n_train_seeds,
         n_test=args.n_test_seeds,
     )
+    fit_seeds, val_seeds = split_train_val_seeds(train_seeds)
+    net_arch = parse_net_arch(args.net_arch)
+    lr_schedule = linear_lr_schedule(args.lr, min_lr=DEFAULT_MIN_LR)
     save_path = Path(args.save_path)
     zip_path = _saved_zip_path(save_path)
 
     print(f"Scenario:    {args.scenario} - {SCENARIOS[args.scenario][0]}")
     print(f"Timesteps:   {args.timesteps}")
     print(f"Seed:        {args.seed}")
-    print(f"Train seeds: {len(train_seeds)} ({train_seeds[0]}..{train_seeds[-1]})")
+    print(f"Net arch:    {net_arch}")
+    print(f"Hyperparams: gamma={args.gamma}, lr={args.lr:g}->{DEFAULT_MIN_LR:g}, ent_coef={args.ent_coef}")
+    print(f"Train seeds: {len(fit_seeds)} ({fit_seeds[0]}..{fit_seeds[-1]})")
+    print(f"Val seeds:   {len(val_seeds)} ({val_seeds[0]}..{val_seeds[-1]})  (eval every {args.eval_freq} steps)")
     print(f"Test seeds:  {len(test_seeds)} ({test_seeds[0]}..{test_seeds[-1]})")
     print(f"Save path:   {zip_path}\n")
 
     train_env = build_training_env(
         scenario=args.scenario,
-        train_seeds=train_seeds,
+        train_seeds=fit_seeds,
         seed=args.seed,
     )
+    val_env = make_env(args.scenario)
+    eval_callback = make_best_model_callback(
+        eval_env=val_env,
+        val_seeds=val_seeds,
+        save_path=save_path,
+        eval_freq=args.eval_freq,
+        verbose=1,
+    )
+
     model = MaskablePPO(
         "MultiInputPolicy",
         train_env,
+        learning_rate=lr_schedule,
+        gamma=args.gamma,
+        ent_coef=args.ent_coef,
+        policy_kwargs={"net_arch": net_arch},
         verbose=1,
         seed=args.seed,
     )
-    model.learn(total_timesteps=args.timesteps)
+    model.learn(total_timesteps=args.timesteps, callback=eval_callback)
 
-    zip_path.parent.mkdir(parents=True, exist_ok=True)
-    model.save(save_path)
-    print(f"\nSaved trained MaskablePPO model to {zip_path}")
+    # Save final weights if no periodic checkpoint fired (e.g., timesteps < eval_freq).
+    if not eval_callback.saved_best:
+        zip_path.parent.mkdir(parents=True, exist_ok=True)
+        model.save(save_path)
+        print(f"\nSaved final MaskablePPO model to {zip_path}")
+    else:
+        print(
+            f"\nBest checkpoint saved to {zip_path} "
+            f"(step={eval_callback.best_step}, val_reward={eval_callback.best_mean_reward:.1f})"
+        )
 
-    # Evaluate on unseen test seeds against strong heuristic baselines.
+    # Evaluate the best saved checkpoint on unseen test seeds against strong baselines.
     eval_env = make_env(args.scenario)
     policies = [
         RLAgentPolicy(eval_env, model_path=zip_path),
