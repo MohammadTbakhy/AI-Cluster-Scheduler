@@ -151,8 +151,11 @@ def test_train_rl_parse_args_defaults():
     assert args.net_arch == "128,128"
     assert args.gamma == pytest.approx(0.995)
     assert args.lr == pytest.approx(3e-4)
-    assert args.ent_coef == pytest.approx(0.01)
+    assert args.ent_coef == pytest.approx(0.002)
+    assert args.n_steps == 4096
+    assert args.batch_size == 256
     assert args.eval_freq == 25_000
+    assert args.n_train_seeds == 10_000
     assert Path(args.save_path) == DEFAULT_MODEL_PATH
 
 
@@ -164,13 +167,13 @@ def test_parse_net_arch_and_linear_lr_schedule():
     with pytest.raises(ValueError):
         train_rl.parse_net_arch("128,0")
 
-    sched = train_rl.linear_lr_schedule(3e-4, min_lr=1e-5)
+    sched = train_rl.linear_lr_schedule(3e-4, min_lr=5e-5)
     assert sched(1.0) == pytest.approx(3e-4)
-    assert sched(0.5) == pytest.approx(1.55e-4)
-    assert sched(0.0) == pytest.approx(1e-5)
+    assert sched(0.5) == pytest.approx(1.75e-4)
+    assert sched(0.0) == pytest.approx(5e-5)
 
-    fit_seeds, val_seeds = train_rl.split_train_val_seeds(list(range(100)))
-    assert len(fit_seeds) == 80 and len(val_seeds) == 20
+    fit_seeds, val_seeds = train_rl.split_train_val_seeds(list(range(10_000)))
+    assert len(fit_seeds) == 9980 and len(val_seeds) == 20
     assert set(fit_seeds).isdisjoint(val_seeds)
 
 
@@ -191,17 +194,21 @@ def test_seed_pool_wrapper_uses_only_train_seeds_reproducibly():
 
 @pytest.fixture(scope="module")
 def trained_dummy_model_path(tmp_path_factory) -> Path:
-    """Train a tiny 100-step MaskablePPO model with upgraded kwargs & eval callback."""
+    """Train a tiny 100-step MaskablePPO model with VecNormalize + PairwiseSchedulerExtractor."""
     sb3_contrib = pytest.importorskip("sb3_contrib")
+    from agents.rl_agent import PairwiseSchedulerExtractor
+
     MaskablePPO = sb3_contrib.MaskablePPO
 
     tmp_dir = tmp_path_factory.mktemp("rl_model")
     model_path = tmp_dir / "dummy_maskable_ppo.zip"
 
-    train_env = train_rl.build_training_env(
+    train_env = train_rl.build_vec_training_env(
         scenario="default",
         train_seeds=[0, 1, 2],
         seed=42,
+        gamma=0.995,
+        clip_reward=10.0,
     )
     val_env = make_env("default")
     callback = train_rl.make_best_model_callback(
@@ -214,10 +221,16 @@ def trained_dummy_model_path(tmp_path_factory) -> Path:
     model = MaskablePPO(
         "MultiInputPolicy",
         train_env,
-        learning_rate=train_rl.linear_lr_schedule(3e-4, min_lr=1e-5),
+        learning_rate=train_rl.linear_lr_schedule(3e-4, min_lr=5e-5),
         gamma=0.995,
-        ent_coef=0.01,
-        policy_kwargs={"net_arch": train_rl.parse_net_arch("128,128")},
+        ent_coef=0.002,
+        policy_kwargs={
+            "features_extractor_class": PairwiseSchedulerExtractor,
+            "features_extractor_kwargs": {
+                "machine_types": [int(t) for t in val_env.machine_types],
+            },
+            "net_arch": train_rl.parse_net_arch("128,128"),
+        },
         n_steps=64,
         batch_size=32,
         n_epochs=1,
@@ -271,3 +284,28 @@ def test_maskable_ppo_policy_works_on_smaller_cluster(
     result = evaluate_policy(small_env, policy, seeds=[0])
 
     assert result["episodes"][0]["invalid_actions"] == 0
+
+
+def test_pairwise_scheduler_extractor_shapes_and_edge_cases():
+    th = pytest.importorskip("torch")
+    pytest.importorskip("stable_baselines3")
+    from agents.rl_agent import PairwiseSchedulerExtractor
+
+    for n_cpus, n_gpus in ((4, 2), (2, 0), (0, 2)):
+        base_env = ClusterEnv(n_cpus=n_cpus, n_gpus=n_gpus)
+        norm_env = NormalizeObs(base_env)
+        extractor = PairwiseSchedulerExtractor(
+            norm_env.observation_space,
+            machine_types=[int(t) for t in base_env.machine_types],
+        )
+        obs, _ = norm_env.reset(seed=0)
+        batch = {k: th.as_tensor(v, dtype=th.float32).unsqueeze(0) for k, v in obs.items()}
+        out = extractor(batch)
+        assert out.shape == (1, extractor.features_dim)
+        assert th.isfinite(out).all()
+
+        # Also verify empty queue (all zeros) produces finite outputs with no NaNs.
+        empty_batch = {k: th.zeros_like(v) for k, v in batch.items()}
+        empty_out = extractor(empty_batch)
+        assert empty_out.shape == (1, extractor.features_dim)
+        assert th.isfinite(empty_out).all()

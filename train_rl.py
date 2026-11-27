@@ -3,7 +3,6 @@
 Usage (from the repository root):
     python train_rl.py
     python train_rl.py --scenario realistic --timesteps 500000 --seed 42
-    python train_rl.py --scenario realistic --timesteps 500000 --net-arch 128,128 --gamma 0.995 --lr 3e-4 --ent-coef 0.01
     python train_rl.py --scenario default --timesteps 50000 --save-path models/ppo_default.zip
 """
 
@@ -17,7 +16,7 @@ import gymnasium as gym
 import numpy as np
 
 from agents import EASYBackfillPolicy, RLAgentPolicy, SmartGreedyPolicy
-from agents.rl_agent import DEFAULT_MODEL_PATH
+from agents.rl_agent import DEFAULT_MODEL_PATH, PairwiseSchedulerExtractor
 from sim_env.scenarios import SCENARIOS, make_env, split_seeds
 from utils.evaluation import evaluate_policy
 from utils.wrappers import NormalizeObs
@@ -26,9 +25,13 @@ DEFAULT_TIMESTEPS = 500_000
 DEFAULT_NET_ARCH = "128,128"
 DEFAULT_GAMMA = 0.995
 DEFAULT_LR = 3e-4
-DEFAULT_MIN_LR = 1e-5
-DEFAULT_ENT_COEF = 0.01
+DEFAULT_MIN_LR = 5e-5
+DEFAULT_ENT_COEF = 0.002
+DEFAULT_N_STEPS = 4096
+DEFAULT_BATCH_SIZE = 256
 DEFAULT_EVAL_FREQ = 25_000
+DEFAULT_N_TRAIN_SEEDS = 10_000
+DEFAULT_N_TEST_SEEDS = 20
 
 
 class SeedPoolWrapper(gym.Wrapper):
@@ -130,6 +133,33 @@ def build_training_env(
     return env
 
 
+def build_vec_training_env(
+    scenario: str,
+    train_seeds: list[int],
+    seed: int = 42,
+    gamma: float = DEFAULT_GAMMA,
+    clip_reward: float = 10.0,
+):
+    """Wrap the training env with DummyVecEnv and reward-only VecNormalize.
+
+    ``norm_obs=False`` keeps observations identical to ``NormalizeObs`` so
+    inference via ``RLAgentPolicy`` needs no extra stats file, while
+    ``norm_reward=True`` stabilizes ``value_loss`` and advantage estimation.
+    """
+    from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
+
+    vec_env = DummyVecEnv(
+        [lambda: build_training_env(scenario=scenario, train_seeds=train_seeds, seed=seed)]
+    )
+    return VecNormalize(
+        vec_env,
+        norm_obs=False,
+        norm_reward=True,
+        clip_reward=clip_reward,
+        gamma=gamma,
+    )
+
+
 def make_best_model_callback(
     eval_env: gym.Env,
     val_seeds: list[int],
@@ -138,7 +168,8 @@ def make_best_model_callback(
     verbose: int = 1,
 ):
     """Build a callback that evaluates with action masks every ``eval_freq`` steps
-    and saves the highest-reward checkpoint directly to ``save_path``.
+    on raw unnormalized rewards and saves the highest-reward checkpoint directly
+    to ``save_path``.
     """
     from stable_baselines3.common.callbacks import BaseCallback
 
@@ -240,6 +271,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=f"entropy bonus coefficient for exploration (default: {DEFAULT_ENT_COEF})",
     )
     parser.add_argument(
+        "--n-steps",
+        type=int,
+        default=DEFAULT_N_STEPS,
+        help=f"rollout buffer size per PPO update (default: {DEFAULT_N_STEPS})",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=DEFAULT_BATCH_SIZE,
+        help=f"minibatch size for PPO SGD updates (default: {DEFAULT_BATCH_SIZE})",
+    )
+    parser.add_argument(
         "--eval-freq",
         type=int,
         default=DEFAULT_EVAL_FREQ,
@@ -248,14 +291,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--n-train-seeds",
         type=int,
-        default=100,
-        help="number of training seeds from split_seeds() (default: 100)",
+        default=DEFAULT_N_TRAIN_SEEDS,
+        help=f"number of training seeds from split_seeds() (default: {DEFAULT_N_TRAIN_SEEDS})",
     )
     parser.add_argument(
         "--n-test-seeds",
         type=int,
-        default=20,
-        help="number of held-out test seeds for final evaluation (default: 20)",
+        default=DEFAULT_N_TEST_SEEDS,
+        help=f"number of held-out test seeds for final evaluation (default: {DEFAULT_N_TEST_SEEDS})",
     )
     return parser.parse_args(argv)
 
@@ -313,22 +356,36 @@ def main(argv: list[str] | None = None) -> None:
     save_path = Path(args.save_path)
     zip_path = _saved_zip_path(save_path)
 
+    val_env = make_env(args.scenario)
+    policy_kwargs = {
+        "features_extractor_class": PairwiseSchedulerExtractor,
+        "features_extractor_kwargs": {
+            "machine_types": [int(t) for t in val_env.machine_types],
+        },
+        "net_arch": net_arch,
+    }
+
     print(f"Scenario:    {args.scenario} - {SCENARIOS[args.scenario][0]}")
     print(f"Timesteps:   {args.timesteps}")
     print(f"Seed:        {args.seed}")
-    print(f"Net arch:    {net_arch}")
-    print(f"Hyperparams: gamma={args.gamma}, lr={args.lr:g}->{DEFAULT_MIN_LR:g}, ent_coef={args.ent_coef}")
+    print(f"Extractor:   PairwiseSchedulerExtractor -> net_arch={net_arch}")
+    print(
+        f"Hyperparams: gamma={args.gamma}, lr={args.lr:g}->{DEFAULT_MIN_LR:g}, "
+        f"ent_coef={args.ent_coef}, n_steps={args.n_steps}, batch_size={args.batch_size}"
+    )
+    print(f"VecNormalize: norm_obs=False, norm_reward=True, clip_reward=10.0")
     print(f"Train seeds: {len(fit_seeds)} ({fit_seeds[0]}..{fit_seeds[-1]})")
     print(f"Val seeds:   {len(val_seeds)} ({val_seeds[0]}..{val_seeds[-1]})  (eval every {args.eval_freq} steps)")
     print(f"Test seeds:  {len(test_seeds)} ({test_seeds[0]}..{test_seeds[-1]})")
     print(f"Save path:   {zip_path}\n")
 
-    train_env = build_training_env(
+    train_env = build_vec_training_env(
         scenario=args.scenario,
         train_seeds=fit_seeds,
         seed=args.seed,
+        gamma=args.gamma,
+        clip_reward=10.0,
     )
-    val_env = make_env(args.scenario)
     eval_callback = make_best_model_callback(
         eval_env=val_env,
         val_seeds=val_seeds,
@@ -341,9 +398,11 @@ def main(argv: list[str] | None = None) -> None:
         "MultiInputPolicy",
         train_env,
         learning_rate=lr_schedule,
+        n_steps=args.n_steps,
+        batch_size=args.batch_size,
         gamma=args.gamma,
         ent_coef=args.ent_coef,
-        policy_kwargs={"net_arch": net_arch},
+        policy_kwargs=policy_kwargs,
         verbose=1,
         seed=args.seed,
     )
